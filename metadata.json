@@ -1,0 +1,6 @@
+{
+  "name": "The Archivist",
+  "description": "Offline-first personal text archive with fast long-text reading, nested folders, multilingual semantic & boolean search, local backups, and user-triggered Story Intel analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

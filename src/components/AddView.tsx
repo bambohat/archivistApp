@@ -11,6 +11,7 @@ import {
   Wifi,
   ClipboardPaste,
   Copy,
+  FolderArchive,
 } from 'lucide-react';
 import {
   ENDING_META,
@@ -21,9 +22,11 @@ import {
   type Story,
 } from '../types/archive';
 import { cleanStoryText, countWords, inferTitleFromText } from '../utils/textTools';
+import { NotionImportPanel } from './NotionImportPanel';
 
 interface AddViewProps {
   folders: Folder[];
+  existingStories: Story[];
   sharedDraft?: { title?: string; text?: string; url?: string } | null;
   onConsumeSharedDraft?: () => void;
   onSaveStory: (payload: {
@@ -38,20 +41,27 @@ interface AddViewProps {
     sourceUrls?: string[];
   }) => Promise<Story>;
   onBulkImportJson: (rawJson: string) => Promise<number>;
+  onCreateFolder: (name: string, parentId: string | null) => Promise<Folder>;
+  onFinishBulkImport: () => Promise<void>;
+  onOpenLibrary: () => void;
   onNotify: (text: string, kind: 'success' | 'error' | 'info') => void;
   onOpenStory: (story: Story) => void;
 }
 
 export const AddView: React.FC<AddViewProps> = ({
   folders,
+  existingStories,
   sharedDraft,
   onConsumeSharedDraft,
   onSaveStory,
   onBulkImportJson,
+  onCreateFolder,
+  onFinishBulkImport,
+  onOpenLibrary,
   onNotify,
   onOpenStory,
 }) => {
-  const [mode, setMode] = useState<'url' | 'manual'>('manual');
+  const [mode, setMode] = useState<'url' | 'manual' | 'notion'>('manual');
   const [step, setStep] = useState<'entry' | 'review'>('entry');
 
   // Entry fields
@@ -274,40 +284,63 @@ export const AddView: React.FC<AddViewProps> = ({
   return (
     <div className="min-h-screen bg-black pb-24 lg:pb-12 pt-safe">
       <div className="max-w-2xl mx-auto px-4 lg:px-6 pt-5">
-        {/* Top Mode Toggle matching Screenshot 2 */}
-        <div className="grid grid-cols-2 gap-3 mb-7">
+        {/* Top Mode Toggle */}
+        <div className="grid grid-cols-3 gap-2 mb-7">
           <button
             onClick={() => {
               setMode('url');
               setStep('entry');
             }}
-            className={`flex items-center justify-center gap-2 py-3 rounded-xl border text-sm font-semibold transition-colors min-h-[46px] ${
+            className={`flex items-center justify-center gap-1.5 py-3 px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors min-h-[46px] ${
               mode === 'url'
                 ? 'bg-[#221902] border-[#c99600] text-[#f5b800]'
                 : 'bg-[#0a0a0c] border-[#26262a] text-zinc-200 hover:border-zinc-500'
             }`}
           >
-            <Link2 className="w-4 h-4" />
-            From URL
+            <Link2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">From URL</span>
           </button>
           <button
             onClick={() => {
               setMode('manual');
               setStep('entry');
             }}
-            className={`flex items-center justify-center gap-2 py-3 rounded-xl border text-sm font-semibold transition-colors min-h-[46px] ${
+            className={`flex items-center justify-center gap-1.5 py-3 px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors min-h-[46px] ${
               mode === 'manual'
                 ? 'bg-[#221902] border-[#c99600] text-[#f5b800]'
                 : 'bg-[#0a0a0c] border-[#26262a] text-zinc-200 hover:border-zinc-500'
             }`}
           >
-            <FileText className="w-4 h-4" />
-            Manual Entry
+            <FileText className="w-4 h-4 shrink-0" />
+            <span className="truncate">Manual</span>
+          </button>
+          <button
+            onClick={() => {
+              setMode('notion');
+              setStep('entry');
+            }}
+            className={`flex items-center justify-center gap-1.5 py-3 px-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors min-h-[46px] ${
+              mode === 'notion'
+                ? 'bg-[#221902] border-[#c99600] text-[#f5b800]'
+                : 'bg-[#0a0a0c] border-[#26262a] text-zinc-200 hover:border-zinc-500'
+            }`}
+          >
+            <FolderArchive className="w-4 h-4 shrink-0" />
+            <span className="truncate">Notion</span>
           </button>
         </div>
 
-        {/* URL FETCH MODE */}
-        {mode === 'url' ? (
+        {/* NOTION IMPORT MODE */}
+        {mode === 'notion' ? (
+          <NotionImportPanel
+            folders={folders}
+            existingStories={existingStories}
+            onCreateFolder={onCreateFolder}
+            onFinishImport={onFinishBulkImport}
+            onOpenLibrary={onOpenLibrary}
+            onNotify={onNotify}
+          />
+        ) : mode === 'url' ? (
           <div className="space-y-5 animate-fade-in">
             <div className="text-center mb-6">
               <div className="w-12 h-12 rounded-2xl bg-[#1a1506] border border-[#f5b800]/30 flex items-center justify-center mx-auto mb-3">

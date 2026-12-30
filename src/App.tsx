@@ -681,10 +681,16 @@ export default function App() {
           {activeTab === 'add' && (
             <AddView
               folders={folders}
+              existingStories={allStories}
               sharedDraft={sharedDraft}
               onConsumeSharedDraft={() => setSharedDraft(null)}
               onSaveStory={handleSaveNewStory}
               onBulkImportJson={handleBulkImportJson}
+              onCreateFolder={(name, parentId) => archivistDB.saveFolder({ name, parentId })}
+              onFinishBulkImport={async () => {
+                await refreshData();
+              }}
+              onOpenLibrary={() => setActiveTab('library')}
               onNotify={notify}
               onOpenStory={handleOpenStory}
             />

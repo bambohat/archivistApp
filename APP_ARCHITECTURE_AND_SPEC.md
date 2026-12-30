@@ -86,6 +86,7 @@
     │   └── embeddingWorker.ts        # Dedicated Web Worker running MiniLM-L12-v2 (q8 WASM, single-threaded)
     ├── utils/
     │   ├── richText.ts               # Allowlist HTML sanitizer, safe URL/image/color checks, compression, figure HTML
+    │   ├── notionImporter.ts         # Smart Notion Markdown & CSV export scanner (ZIP/nested ZIP/folder/files), auto-mapper, safe MD->HTML
     │   ├── textTools.ts              # UUID, language/RTL detection, word count, clean text, chapter split, seed data
     │   └── exporter.ts               # JSON, Plain Text UTF-8, Obsidian ZIP, Standalone Offline HTML, single MD
     └── components/
@@ -93,7 +94,8 @@
         ├── LibraryView.tsx           # Library/Favorites/Folders, 4 view modes, avatars, bulk ops, pagination, history
         ├── FiltersDrawer.tsx         # Slide-over multi-facet filter drawer (incl. custom word count ops)
         ├── FolderPickerModal.tsx     # Nested folder tree picker for creating/moving stories
-        ├── AddView.tsx               # Quick paste, TXT/MD/JSON import, Android share, multi-page URL fetcher
+        ├── AddView.tsx               # Quick paste, TXT/MD/JSON import, Android share, multi-page URL fetcher, Notion tab
+        ├── NotionImportPanel.tsx     # Smart Notion .ZIP/folder/.MD+.CSV importer with preview, column mapping & progress bar
         ├── ReaderView.tsx            # Fast reader, chapters, bookmarks, settings, clean text, in-reader search, lightbox, Edit Story (Details/Cover + RichStoryEditor)
         ├── RichStoryEditor.tsx       # Full WYSIWYG rich-text editor + smart inline image controls + HTML source toggle
         ├── SearchView.tsx            # 3-mode search: Deep Semantic (3-stage AI), Boolean, Tags
@@ -250,6 +252,13 @@ When creating or updating a story:
 - **File Import**: Supports `.txt`, `.md`, and full archive `.json` import (with duplicate handling/merge).
 - **Multi-Page / Forum URL Import**: Calls `POST /api/fetch-url` on the Express server. Automatically strips boilerplate, preserves clean paragraphs, detects next-page/chapter links for multi-page threads/stories, and gracefully instructs users to copy-paste when a target site blocks server scraping (bot protection/HTTP 403/Cloudflare).
 - **Android Share Target**: Pre-populates title, text, and source URL directly from OS share sheets.
+- **Smart Notion Markdown & CSV Importer (`NotionImportPanel.tsx` + `src/utils/notionImporter.ts`)**:
+  - Dedicated 3rd tab (**Notion**) inside **Add**.
+  - Accepts **Notion `.zip` exports directly** (including recursive nested `Part-N.zip` archives), **extracted folders** (`webkitdirectory`), or **multi-selected `.md` + `.csv` + image files**. Runs 100% locally in the browser using `jszip`.
+  - Automatically prefers `*_all.csv` over `*.csv` (matching Notion's duplicate export format), strips trailing 32-char hex UUID suffixes from titles, parses RFC-4180 CSVs (BOM/quoted commas/multiline fields), and skips tiny database index/stub `.md` pages.
+  - Matches `.md` stories to CSV rows by (1) exact Notion 32-hex ID, (2) normalized exact title, or (3) prefix match for truncated long filenames. Also reads Notion's inline `Property: Value` metadata lines directly under `# Title`.
+  - Auto-maps CSV columns (`title`, `author`, `tags`, `genres`, `tone`, `warnings`, `readingStatus`, `favorite`, `endingType`, `intensity`, `sourceUrls`, `folder`, `coverImage`, `customMetadata`, or `ignore`) with a collapsible manual override UI, destination folder picker (new/existing/root + optional CSV subfolder creation), duplicate title skipping, sample preview, live progress bar with stop button, and summary report.
+  - Converts Markdown to sanitized rich HTML via `sanitizeRichHtml()` and resolves/compresses referenced local images offline (PNG/JPG/WebP/GIF only; SVG blocked), automatically enabling Library cover/avatar fallback. Protects against prototype pollution (`__proto__`/`constructor`/`prototype`) and caps file sizes/image counts per story.
 
 ### 7.4 Reader (`ReaderView.tsx`)
 - **Fast Long-Text Canvas**: Renders plain text or sanitized rich HTML (`.archivist-prose`) with automatic RTL (`dir="rtl"`) detection for Arabic.

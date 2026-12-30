@@ -17,6 +17,10 @@ import {
   Gauge,
   Smartphone,
   Wifi,
+  LayoutGrid,
+  List,
+  Grid2x2,
+  AlignLeft,
 } from 'lucide-react';
 import type {
   AIProviderType,
@@ -25,6 +29,7 @@ import type {
   BenchmarkReport,
   IndexStats,
   IntegrityReport,
+  LibraryViewMode,
 } from '../types/archive';
 import {
   exportObsidianVaultZip,
@@ -38,6 +43,8 @@ interface SettingsViewProps {
   aiSettings: AISettings;
   stats: IndexStats | null;
   backups: BackupSnapshot[];
+  defaultLibraryView: LibraryViewMode;
+  onChangeDefaultLibraryView: (mode: LibraryViewMode) => void;
   onSaveAISettings: (next: AISettings) => void;
   onBackupNow: () => Promise<void>;
   onRestoreBackupJson: (jsonText: string) => Promise<void>;
@@ -65,6 +72,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   aiSettings,
   stats,
   backups,
+  defaultLibraryView,
+  onChangeDefaultLibraryView,
   onSaveAISettings,
   onBackupNow,
   onRestoreBackupJson,
@@ -187,6 +196,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           )}
         </div>
+
+        {/* Display Preferences — Permanent Default Library View */}
+        <section className="space-y-3 pb-4 border-b border-[#1f1f23]">
+          <h2 className="text-base font-bold text-[#f5b800] flex items-center gap-2">
+            <LayoutGrid className="w-4 h-4" />
+            Default Library View
+          </h2>
+          <p className="text-xs text-zinc-400">
+            Choose which layout The Archivist always opens to permanently on this device.
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {(
+              [
+                { id: 'cards' as LibraryViewMode, label: 'Cards', icon: LayoutGrid },
+                { id: 'list' as LibraryViewMode, label: 'List', icon: List },
+                { id: 'grid' as LibraryViewMode, label: 'Grid', icon: Grid2x2 },
+                { id: 'minimal' as LibraryViewMode, label: 'Minimal', icon: AlignLeft },
+              ]
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = defaultLibraryView === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    onChangeDefaultLibraryView(opt.id);
+                    onNotify(`Default library view set to ${opt.label}.`, 'success');
+                  }}
+                  className={`h-12 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                    active
+                      ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
+                      : 'bg-[#121215] border-[#26262a] text-zinc-300 hover:border-zinc-500'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
 
         {/* AI API Configuration — exact match to Screenshot 8 */}
         <section className="space-y-4">

@@ -20,6 +20,7 @@ export interface Chapter {
   index: number;
   title: string;
   content: string;
+  richContent?: string;
   wordCount: number;
   contentHash: string;
   updatedAt: number;
@@ -39,7 +40,10 @@ export interface Story {
   title: string;
   author: string;
   excerpt: string;
-  content: string; // Combined full text mirror for quick preview/hash (chapters hold segmented truth)
+  content: string; // Combined full plain-text mirror for fast search/intel/hash (chapters hold segmented truth)
+  richContent?: string; // Optional sanitized rich HTML mirror with formatting & inline images
+  coverImage?: string; // Optional custom avatar/cover image (compressed data URL or https URL)
+  firstImage?: string; // Auto-cached first inline image from richContent for fast Library avatar rendering
   chapterCount: number;
   wordCount: number;
   tags: string[];

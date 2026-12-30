@@ -20,6 +20,8 @@ import {
   Undo2,
   Check,
   Plus,
+  Image as ImageIcon,
+  Upload,
 } from 'lucide-react';
 import {
   ENDING_META,
@@ -38,14 +40,27 @@ import {
   type StoryIntelAnalysis,
 } from '../types/archive';
 import { cleanStoryText, countWords, formatWordCount, isMostlyRTL } from '../utils/textTools';
+import {
+  compressImageFile,
+  extractInlineImages,
+  getStoryDisplayImage,
+  isSafeImageSrc,
+  plainTextToRichHtml,
+  richHtmlToPlainText,
+  sanitizeRichHtml,
+} from '../utils/richText';
 import { exportSingleStoryMarkdown } from '../utils/exporter';
 import { StoryIntelModal, type StoryIntelProgress } from './StoryIntelModal';
 import { ConfirmDialog } from './ConfirmDialog';
+import { RichStoryEditor } from './RichStoryEditor';
 
 interface StoryEditPatch {
   title: string;
   author: string;
   content: string;
+  richContent?: string;
+  coverImage?: string | null;
+  chapters?: Array<{ id?: string; title: string; content: string; richContent?: string }>;
   sourceUrls: string[];
   tags: string[];
   genres?: string[];
@@ -189,9 +204,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [editMetaRows, setEditMetaRows] = useState<Array<{ key: string; value: string }>>(() =>
     Object.entries(story.customMetadata || {}).map(([key, value]) => ({ key, value }))
   );
+  const [editCoverImage, setEditCoverImage] = useState<string>(story.coverImage || '');
+  const [coverUrlDraft, setCoverUrlDraft] = useState('');
+  const [coverUploading, setCoverUploading] = useState(false);
+  const coverFileInputRef = useRef<HTMLInputElement>(null);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+
+  // Per-chapter rich HTML drafts so multi-chapter stories preserve every chapter's formatting & images
+  const [editChapterIdx, setEditChapterIdx] = useState(0);
+  const [editChapterDrafts, setEditChapterDrafts] = useState<
+    Array<{ id?: string; title: string; content: string; richContent: string }>
+  >(() =>
+    chapters.length > 0
+      ? chapters.map((ch) => ({
+          id: ch.id,
+          title: ch.title,
+          content: ch.content,
+          richContent: ch.richContent || plainTextToRichHtml(ch.content),
+        }))
+      : [
+          {
+            title: story.title || 'Full Text',
+            content: story.content,
+            richContent: story.richContent || plainTextToRichHtml(story.content),
+          },
+        ]
+  );
   const [previousCleanUndo, setPreviousCleanUndo] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const richProseRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setEditTitle(story.title);
@@ -207,10 +249,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setEditFolderId(story.folderId);
     setEditFavorite(story.favorite);
     setEditUrls(story.sourceUrls);
+    setEditCoverImage(story.coverImage || '');
     setEditMetaRows(
       Object.entries(story.customMetadata || {}).map(([key, value]) => ({ key, value }))
     );
-  }, [story]);
+    setEditChapterDrafts(
+      chapters.length > 0
+        ? chapters.map((ch) => ({
+            id: ch.id,
+            title: ch.title,
+            content: ch.content,
+            richContent: ch.richContent || plainTextToRichHtml(ch.content),
+          }))
+        : [
+            {
+              title: story.title || 'Full Text',
+              content: story.content,
+              richContent: story.richContent || plainTextToRichHtml(story.content),
+            },
+          ]
+    );
+  }, [story, chapters]);
 
   // Ctrl+F / Cmd+F opens in-reader search
   useEffect(() => {
@@ -272,6 +331,75 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const activeMatch = allMatches[activeMatchPtr] || null;
 
+  const activeChapterRichHtml = useMemo(() => {
+    const raw =
+      chapters.length > 1
+        ? currentChapter.richContent || ''
+        : currentChapter.richContent || story.richContent || '';
+    return raw ? sanitizeRichHtml(raw) : '';
+  }, [chapters.length, currentChapter.richContent, story.richContent]);
+
+  // Safe DOM text-node highlighter for rich HTML chapters when in-reader search is active
+  useEffect(() => {
+    const container = richProseRef.current;
+    if (!container || !activeChapterRichHtml) return;
+
+    // Reset DOM cleanly before applying highlights
+    container.innerHTML = activeChapterRichHtml;
+
+    const q = searchOpen ? searchQuery.trim() : '';
+    if (!q) return;
+
+    const rx = new RegExp(escapeRegex(q), 'gi');
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      if (current.nodeValue && rx.test(current.nodeValue)) {
+        textNodes.push(current as Text);
+      }
+      rx.lastIndex = 0;
+      current = walker.nextNode();
+    }
+
+    let localIdx = 0;
+    const activeLocal =
+      activeMatch && activeMatch.chapterIndex === chapterIdx ? activeMatch.localIndex : null;
+
+    for (const node of textNodes) {
+      const text = node.nodeValue || '';
+      const frag = document.createDocumentFragment();
+      let lastIndex = 0;
+      rx.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(text)) !== null) {
+        if (m.index > lastIndex) {
+          frag.appendChild(document.createTextNode(text.slice(lastIndex, m.index)));
+        }
+        const mark = document.createElement('mark');
+        const idx = localIdx++;
+        mark.setAttribute('data-reader-match', String(idx));
+        mark.className =
+          idx === activeLocal
+            ? 'archivist-reader-match archivist-reader-match-active'
+            : 'archivist-reader-match';
+        mark.textContent = m[0];
+        frag.appendChild(mark);
+        lastIndex = m.index + m[0].length;
+        if (m[0].length === 0) rx.lastIndex++;
+      }
+      if (lastIndex < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(lastIndex)));
+      }
+      node.parentNode?.replaceChild(frag, node);
+    }
+
+    if (activeLocal !== null) {
+      const el = container.querySelector(`[data-reader-match="${activeLocal}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeChapterRichHtml, activeMatch, chapterIdx, searchOpen, searchQuery]);
+
   // Scroll focused yellow highlight into view smoothly (switching chapter if needed)
   useEffect(() => {
     if (!searchOpen || !searchQuery.trim() || !activeMatch) return;
@@ -279,6 +407,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setChapterIdx(activeMatch.chapterIndex);
       return;
     }
+    if (activeChapterRichHtml) return; // Handled directly by rich DOM effect above
     const timer = setTimeout(() => {
       const el = scrollRef.current?.querySelector(
         `[data-reader-match="${activeMatch.localIndex}"]`
@@ -286,7 +415,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 40);
     return () => clearTimeout(timer);
-  }, [activeMatch, activeMatchPtr, chapterIdx, searchOpen, searchQuery]);
+  }, [activeChapterRichHtml, activeMatch, activeMatchPtr, chapterIdx, searchOpen, searchQuery]);
 
   useEffect(() => {
     if (!searchOpen) {
@@ -305,7 +434,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
 
   const cleanPreview = useMemo(() => cleanStoryText(story.content), [story.content]);
-  const editWordCount = useMemo(() => countWords(editContent), [editContent]);
+  const editWordCount = useMemo(
+    () =>
+      editChapterDrafts.reduce((sum, ch) => sum + countWords(ch.content || ''), 0) ||
+      countWords(editContent),
+    [editChapterDrafts, editContent]
+  );
+
+  const inlineImagesInStory = useMemo(() => {
+    const joined = editChapterDrafts.map((c) => c.richContent).join('\n');
+    return extractInlineImages(joined);
+  }, [editChapterDrafts]);
+
+  const effectiveCoverPreview = useMemo(
+    () =>
+      getStoryDisplayImage({
+        coverImage: editCoverImage || undefined,
+        firstImage: inlineImagesInStory[0],
+        content: editContent,
+      }),
+    [editCoverImage, inlineImagesInStory, editContent]
+  );
 
   const bgTheme =
     readingSettings.theme === 'sepia'
@@ -352,16 +501,68 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setCustomWarningDraft('');
   };
 
+  const handleUploadCoverFile = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setCoverUploading(true);
+    try {
+      const compressed = await compressImageFile(file, 520, 0.85);
+      setEditCoverImage(compressed);
+      onNotify('Cover avatar updated (tap Save to keep).', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not load cover image.', 'error');
+    } finally {
+      setCoverUploading(false);
+      if (coverFileInputRef.current) coverFileInputRef.current.value = '';
+    }
+  };
+
+  const handleApplyCoverUrl = () => {
+    const url = coverUrlDraft.trim();
+    if (!isSafeImageSrc(url)) {
+      onNotify('Please enter a valid https:// or http:// image URL.', 'error');
+      return;
+    }
+    setEditCoverImage(url);
+    setCoverUrlDraft('');
+    onNotify('Cover URL set (tap Save to keep).', 'success');
+  };
+
+  const handleRichChapterChange = (idx: number, sanitizedHtml: string) => {
+    const plain = richHtmlToPlainText(sanitizedHtml);
+    setEditChapterDrafts((prev) =>
+      prev.map((ch, i) => (i === idx ? { ...ch, content: plain, richContent: sanitizedHtml } : ch))
+    );
+  };
+
   const handleSaveEdit = async () => {
     const customMetadata: Record<string, string> = {};
     for (const row of editMetaRows) {
       const k = row.key.trim();
       if (k) customMetadata[k] = row.value.trim();
     }
+
+    const sanitizedDrafts = editChapterDrafts.map((ch) => ({
+      id: ch.id,
+      title: ch.title,
+      richContent: sanitizeRichHtml(ch.richContent),
+      content: richHtmlToPlainText(ch.richContent) || ch.content,
+    }));
+
+    const isMulti = sanitizedDrafts.length > 1;
+    const combinedPlain = isMulti
+      ? sanitizedDrafts.map((c) => `${c.title}\n\n${c.content}`).join('\n\n')
+      : sanitizedDrafts[0]?.content ?? editContent;
+
+    const singleRich = !isMulti ? sanitizedDrafts[0]?.richContent : undefined;
+
     await onUpdateStoryContent(story.id, {
       title: editTitle.trim() || story.title,
       author: editAuthor.trim(),
-      content: editContent,
+      content: combinedPlain,
+      richContent: singleRich,
+      coverImage: editCoverImage.trim() || null,
+      chapters: isMulti ? sanitizedDrafts : undefined,
       sourceUrls: editUrls,
       tags: editTags,
       genres: editGenres,
@@ -375,7 +576,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       customMetadata,
     });
     setActivePanel(null);
-    onNotify('Story and metadata updated.', 'success');
+    onNotify('Story, formatting, and cover saved.', 'success');
   };
 
   const handleApplyCleanText = async () => {
@@ -592,15 +793,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               {currentChapter.title}
             </h2>
           )}
-          <div className="whitespace-pre-wrap break-words opacity-95">
-            {searchOpen && searchQuery.trim()
-              ? renderTextWithSearchHighlights(
-                  currentChapter.content,
-                  searchQuery,
-                  activeLocalForCurrentChapter
-                )
-              : currentChapter.content}
-          </div>
+          {activeChapterRichHtml ? (
+            <div
+              ref={richProseRef}
+              onClick={(e) => {
+                const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
+                if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
+                  setLightboxSrc(img.getAttribute('src'));
+                }
+              }}
+              className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
+            />
+          ) : (
+            <div className="whitespace-pre-wrap break-words opacity-95">
+              {searchOpen && searchQuery.trim()
+                ? renderTextWithSearchHighlights(
+                    currentChapter.content,
+                    searchQuery,
+                    activeLocalForCurrentChapter
+                  )
+                : currentChapter.content}
+            </div>
+          )}
 
           {/* Chapter Navigation Footer */}
           {chapters.length > 1 && (
@@ -666,6 +880,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   icon: Pencil,
                   highlight: true,
                   onClick: () => {
+                    setEditChapterIdx(Math.min(chapterIdx, Math.max(0, editChapterDrafts.length - 1)));
                     setEditTab('details');
                     setActivePanel('edit');
                   },
@@ -1013,6 +1228,103 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </div>
                 </div>
 
+                {/* Cover / Avatar Image Manager */}
+                <div className="space-y-3 p-4 rounded-2xl bg-[#121215] border border-[#26262c]">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-[#f5b800] flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5" /> Story Avatar / Cover
+                    </label>
+                    {editCoverImage && (
+                      <button
+                        type="button"
+                        onClick={() => setEditCoverImage('')}
+                        className="text-[11px] font-semibold text-zinc-400 hover:text-red-400"
+                      >
+                        Reset to Auto
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-start gap-4">
+                    <div className="w-20 h-20 rounded-2xl overflow-hidden bg-zinc-900 border border-[#2f2f36] shrink-0 flex items-center justify-center">
+                      {effectiveCoverPreview ? (
+                        <img
+                          src={effectiveCoverPreview}
+                          alt="Story cover preview"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <ImageIcon className="w-6 h-6 text-zinc-600" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <p className="text-[11px] text-zinc-400 leading-snug">
+                        {editCoverImage
+                          ? 'Using your custom cover image in the Library.'
+                          : inlineImagesInStory.length > 0
+                            ? 'Automatically using the first inline image from your story.'
+                            : 'Upload an image, paste a URL, or add an inline image inside Content.'}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={coverUploading}
+                        onClick={() => coverFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#221902] border border-[#c99600]/60 text-[#f5b800] text-xs font-bold hover:bg-[#2d2103]"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {coverUploading ? 'Compressing...' : 'Upload Avatar'}
+                      </button>
+                      <input
+                        ref={coverFileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => handleUploadCoverFile(e.target.files)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={coverUrlDraft}
+                      onChange={(e) => setCoverUrlDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleApplyCoverUrl())}
+                      placeholder="Or paste https:// image URL..."
+                      className="flex-1 h-9 bg-[#1a1a1f] border border-[#2c2c31] rounded-xl px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyCoverUrl}
+                      className="px-3.5 h-9 rounded-xl bg-[#1f1f24] border border-[#2f2f36] text-xs font-semibold text-zinc-200 hover:border-[#f5b800]"
+                    >
+                      Set URL
+                    </button>
+                  </div>
+
+                  {inlineImagesInStory.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Pick from inline story images:
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {inlineImagesInStory.slice(0, 8).map((src, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => setEditCoverImage(src)}
+                            className={`w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 transition-colors ${
+                              editCoverImage === src ? 'border-[#f5b800]' : 'border-transparent hover:border-zinc-500'
+                            }`}
+                          >
+                            <img src={src} alt="" className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Reading Status & Favorite */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -1343,25 +1655,54 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="max-w-3xl mx-auto space-y-3 h-full flex flex-col">
-                <div className="flex items-center justify-between text-xs text-zinc-400 tabular-nums">
-                  <span>{editWordCount.toLocaleString()} words</span>
+              <div className="max-w-4xl mx-auto space-y-3 h-full flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400 tabular-nums shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {editChapterDrafts.length > 1 && (
+                      <select
+                        value={editChapterIdx}
+                        onChange={(e) => setEditChapterIdx(Number(e.target.value))}
+                        className="h-8 bg-[#18181b] border border-[#2c2c31] rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-[#f5b800] max-w-[220px]"
+                      >
+                        {editChapterDrafts.map((ch, idx) => (
+                          <option key={ch.id || idx} value={idx}>
+                            {idx + 1}. {ch.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <span>{editWordCount.toLocaleString()} total words</span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
-                      const res = cleanStoryText(editContent);
-                      setEditContent(res.cleaned);
-                      onNotify(`Cleaned draft (removed ${res.removedChars} chars).`, 'info');
+                      const draft = editChapterDrafts[editChapterIdx];
+                      if (!draft) return;
+                      const plain = richHtmlToPlainText(draft.richContent) || draft.content;
+                      const res = cleanStoryText(plain);
+                      const cleanedHtml = plainTextToRichHtml(res.cleaned);
+                      setEditChapterDrafts((prev) =>
+                        prev.map((c, i) =>
+                          i === editChapterIdx ? { ...c, content: res.cleaned, richContent: cleanedHtml } : c
+                        )
+                      );
+                      onNotify(`Cleaned draft text (removed ${res.removedChars} chars).`, 'info');
                     }}
                     className="inline-flex items-center gap-1 text-[#f5b800] hover:underline font-medium"
                   >
                     <Sparkles className="w-3.5 h-3.5" /> Clean Text
                   </button>
                 </div>
-                <textarea
-                  value={editContent}
-                  onChange={(e) => setEditContent(e.target.value)}
-                  className="flex-1 min-h-[60vh] w-full bg-[#18181b] border border-[#2c2c31] rounded-2xl p-4 text-sm text-white leading-relaxed focus:outline-none focus:border-[#f5b800] font-serif resize-y"
+
+                <RichStoryEditor
+                  key={`rich-ch-${editChapterIdx}-${story.id}`}
+                  initialHtml={
+                    editChapterDrafts[editChapterIdx]?.richContent ||
+                    plainTextToRichHtml(editChapterDrafts[editChapterIdx]?.content || editContent)
+                  }
+                  onChange={(html) => handleRichChapterChange(editChapterIdx, html)}
+                  onSetAsCover={(src) => setEditCoverImage(src)}
+                  onNotify={onNotify}
                 />
               </div>
             )}
@@ -1540,6 +1881,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }}
         onCancel={() => setPendingDeleteBookmark(null)}
       />
+
+      {/* Fullscreen Inline Image Lightbox */}
+      {lightboxSrc && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/92 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setLightboxSrc(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxSrc(null)}
+            aria-label="Close image preview"
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 text-white hover:bg-white/20 flex items-center justify-center"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={lightboxSrc}
+            alt="Full size illustration"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[90vh] rounded-xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

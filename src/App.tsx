@@ -13,6 +13,7 @@ import {
   type HistoryEntry,
   type IndexStats,
   type IntensityLevel,
+  type LibraryViewMode,
   type NavTab,
   type ReadingSettings,
   type Story,
@@ -21,8 +22,10 @@ import {
 import {
   archivistDB,
   loadAISettings,
+  loadDefaultLibraryView,
   loadReadingSettings,
   saveAISettingsLocal,
+  saveDefaultLibraryViewLocal,
   saveReadingSettingsLocal,
 } from './db/database';
 import { generateUUID } from './utils/textTools';
@@ -63,6 +66,14 @@ export default function App() {
   const [readingSettings, setReadingSettings] = useState<ReadingSettings>(() =>
     loadReadingSettings(DEFAULT_READING_SETTINGS)
   );
+  const [defaultLibraryView, setDefaultLibraryView] = useState<LibraryViewMode>(() =>
+    loadDefaultLibraryView('cards')
+  );
+
+  const handleChangeDefaultLibraryView = (mode: LibraryViewMode) => {
+    setDefaultLibraryView(mode);
+    saveDefaultLibraryViewLocal(mode);
+  };
 
   // Active Reader State
   const [readingStory, setReadingStory] = useState<Story | null>(null);
@@ -288,6 +299,9 @@ export default function App() {
       title: string;
       author: string;
       content: string;
+      richContent?: string;
+      coverImage?: string | null;
+      chapters?: Array<{ id?: string; title: string; content: string; richContent?: string }>;
       sourceUrls: string[];
       tags: string[];
       genres?: string[];
@@ -642,6 +656,7 @@ export default function App() {
               filters={filters}
               page={page}
               pageSize={PAGE_SIZE}
+              defaultViewMode={defaultLibraryView}
               onPageChange={setPage}
               onFiltersChange={(next) => {
                 setFilters(next);
@@ -692,6 +707,8 @@ export default function App() {
               aiSettings={aiSettings}
               stats={stats}
               backups={backups}
+              defaultLibraryView={defaultLibraryView}
+              onChangeDefaultLibraryView={handleChangeDefaultLibraryView}
               onSaveAISettings={handleSaveAISettings}
               onBackupNow={handleBackupNow}
               onRestoreBackupJson={handleRestoreBackupJson}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Home,
   SlidersHorizontal,
@@ -29,6 +29,7 @@ import {
   type Story,
 } from '../types/archive';
 import { formatWordCount, isMostlyRTL } from '../utils/textTools';
+import { getStoryDisplayImage } from '../utils/richText';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface LibraryViewProps {
@@ -41,6 +42,7 @@ interface LibraryViewProps {
   filters: FilterState;
   page: number;
   pageSize: number;
+  defaultViewMode: LibraryViewMode;
   onPageChange: (p: number) => void;
   onFiltersChange: (next: FilterState) => void;
   onOpenFilters: () => void;
@@ -74,6 +76,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   filters,
   page,
   pageSize,
+  defaultViewMode,
   onPageChange,
   onFiltersChange,
   onOpenFilters,
@@ -85,7 +88,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onCreateFolder,
   onDeleteFolder,
 }) => {
-  const [viewMode, setViewMode] = useState<LibraryViewMode>('cards');
+  const [viewMode, setViewMode] = useState<LibraryViewMode>(defaultViewMode);
+  useEffect(() => {
+    setViewMode(defaultViewMode);
+  }, [defaultViewMode]);
   const [subTab, setSubTab] = useState<LibrarySubTab>('library');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectionMode, setSelectionMode] = useState(false);
@@ -428,6 +434,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const selected = selectedIds.has(story.id);
                 const ending = story.endingType ? ENDING_META[story.endingType] : null;
                 const folderName = folders.find((f) => f.id === story.folderId)?.name;
+                const avatarSrc = getStoryDisplayImage(story);
 
                 if (viewMode === 'minimal') {
                   return (
@@ -447,6 +454,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           ) : (
                             <Square className="w-4 h-4 text-zinc-500 shrink-0" />
                           ))}
+                        {avatarSrc && (
+                          <img
+                            src={avatarSrc}
+                            alt=""
+                            loading="lazy"
+                            className="w-7 h-7 rounded-lg object-cover border border-white/10 shrink-0 bg-zinc-900"
+                          />
+                        )}
                         <span
                           dir={rtl ? 'rtl' : 'ltr'}
                           className="text-sm font-semibold text-white truncate"
@@ -482,13 +497,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       )}
                       <button
                         onClick={() => (selectionMode ? toggleSelect(story.id) : onOpenStory(story))}
-                        className="flex-1 text-left min-w-0"
+                        className="flex-1 flex items-center gap-3 text-left min-w-0"
                         dir={rtl ? 'rtl' : 'ltr'}
                       >
-                        <div className="text-sm font-bold text-white truncate">{story.title}</div>
-                        <div className="text-xs text-zinc-400 truncate mt-0.5">
-                          {story.author || 'Unknown'} · {formatWordCount(story.wordCount)} words
-                          {ending ? ` · ${ending.label}` : ''}
+                        {avatarSrc ? (
+                          <img
+                            src={avatarSrc}
+                            alt=""
+                            loading="lazy"
+                            className="w-11 h-11 rounded-xl object-cover border border-white/10 shrink-0 bg-zinc-900"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-xl bg-[#1d1d22] border border-[#2c2c34] flex items-center justify-center shrink-0 text-zinc-500">
+                            <BookOpen className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-white truncate">{story.title}</div>
+                          <div className="text-xs text-zinc-400 truncate mt-0.5">
+                            {story.author || 'Unknown'} · {formatWordCount(story.wordCount)} words
+                            {ending ? ` · ${ending.label}` : ''}
+                          </div>
                         </div>
                       </button>
                       <button
@@ -513,11 +542,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           : 'bg-[#141416] border-[#26262a] hover:border-[#f5b800]/45'
                       }`}
                     >
-                      <div dir={rtl ? 'rtl' : 'ltr'}>
-                        <h3 className="text-sm font-bold text-white line-clamp-2 mb-1.5">
+                      <div dir={rtl ? 'rtl' : 'ltr'} className="space-y-2">
+                        {avatarSrc && (
+                          <div className="w-full aspect-[16/10] rounded-xl overflow-hidden bg-zinc-900 border border-white/10">
+                            <img
+                              src={avatarSrc}
+                              alt=""
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                        )}
+                        <h3 className="text-sm font-bold text-white line-clamp-2">
                           {story.title}
                         </h3>
-                        <p className="text-xs text-zinc-400 line-clamp-3 leading-relaxed">
+                        <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
                           {story.excerpt}
                         </p>
                       </div>
@@ -543,19 +582,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       onClick={() => (selectionMode ? toggleSelect(story.id) : onOpenStory(story))}
                       className="text-left p-4 sm:p-5 flex-1 flex flex-col"
                     >
-                      <div className="flex items-start justify-between gap-2 mb-2.5 w-full">
-                        <h3
-                          dir={rtl ? 'rtl' : 'ltr'}
-                          className="text-[17px] font-bold text-white leading-snug line-clamp-2 flex-1"
-                        >
-                          {story.title}
-                        </h3>
-                        {selectionMode &&
-                          (selected ? (
-                            <CheckSquare className="w-5 h-5 text-[#f5b800] shrink-0 mt-0.5" />
-                          ) : (
-                            <Square className="w-5 h-5 text-zinc-500 shrink-0 mt-0.5" />
-                          ))}
+                      <div className="flex items-start gap-3 mb-2.5 w-full">
+                        {avatarSrc && (
+                          <img
+                            src={avatarSrc}
+                            alt=""
+                            loading="lazy"
+                            className="w-14 h-14 rounded-xl object-cover border border-white/10 shrink-0 bg-zinc-900"
+                          />
+                        )}
+                        <div className="flex-1 min-w-0 flex items-start justify-between gap-2">
+                          <h3
+                            dir={rtl ? 'rtl' : 'ltr'}
+                            className="text-[17px] font-bold text-white leading-snug line-clamp-2 flex-1"
+                          >
+                            {story.title}
+                          </h3>
+                          {selectionMode &&
+                            (selected ? (
+                              <CheckSquare className="w-5 h-5 text-[#f5b800] shrink-0 mt-0.5" />
+                            ) : (
+                              <Square className="w-5 h-5 text-zinc-500 shrink-0 mt-0.5" />
+                            ))}
+                        </div>
                       </div>
 
                       <p

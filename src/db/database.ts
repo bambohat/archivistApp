@@ -9,6 +9,7 @@ import type {
   HistoryEntry,
   IndexStats,
   IntegrityReport,
+  LibraryViewMode,
   SearchHit,
   Story,
   StoryIntelAnalysis,
@@ -39,6 +40,11 @@ import {
   sha256Hex,
   splitIntoChapters,
 } from '../utils/textTools';
+import {
+  extractFirstImage,
+  isSafeImageSrc,
+  sanitizeRichHtml,
+} from '../utils/richText';
 
 const DB_NAME = 'TheArchivistDB';
 const DB_VERSION = 1;
@@ -223,7 +229,9 @@ class ArchivistDatabase {
     title?: string;
     author?: string;
     content: string;
-    chapters?: Array<{ id?: string; title: string; content: string }>;
+    richContent?: string;
+    coverImage?: string | null;
+    chapters?: Array<{ id?: string; title: string; content: string; richContent?: string }>;
     tags?: string[];
     genres?: string[];
     tone?: string;
@@ -246,11 +254,31 @@ class ArchivistDatabase {
     const rawChapters =
       input.chapters && input.chapters.length > 0
         ? input.chapters
-        : splitIntoChapters(input.content);
+        : splitIntoChapters(input.content).map((c) => ({ ...c, richContent: undefined }));
 
     const combinedContent = rawChapters
       .map((c) => (rawChapters.length > 1 ? `${c.title}\n\n${c.content}` : c.content))
       .join('\n\n');
+
+    const safeRichContent =
+      input.richContent !== undefined
+        ? sanitizeRichHtml(input.richContent)
+        : input.chapters && input.chapters.some((c) => c.richContent)
+          ? undefined
+          : existing?.richContent;
+
+    const safeCoverImage =
+      input.coverImage !== undefined
+        ? input.coverImage && isSafeImageSrc(input.coverImage)
+          ? input.coverImage.trim()
+          : undefined
+        : existing?.coverImage;
+
+    const chapterRichJoined = rawChapters.map((c) => c.richContent || '').join('\n');
+    const cachedFirstImage = extractFirstImage(
+      safeRichContent || chapterRichJoined,
+      combinedContent
+    );
 
     const title = (input.title || '').trim() || existing?.title || inferTitleFromText(combinedContent);
     const contentHash = await sha256Hex(`${title}\n${input.author ?? existing?.author ?? ''}\n${combinedContent}`);
@@ -262,6 +290,9 @@ class ArchivistDatabase {
       author: input.author ?? existing?.author ?? '',
       excerpt: makeExcerpt(rawChapters[0]?.content || combinedContent, 195),
       content: combinedContent,
+      richContent: safeRichContent || undefined,
+      coverImage: safeCoverImage,
+      firstImage: cachedFirstImage,
       chapterCount: rawChapters.length,
       wordCount,
       tags: input.tags ?? existing?.tags ?? [],
@@ -295,6 +326,7 @@ class ArchivistDatabase {
         index: i,
         title: ch.title || `Chapter ${i + 1}`,
         content: ch.content,
+        richContent: ch.richContent ? sanitizeRichHtml(ch.richContent) : undefined,
         wordCount: countWords(ch.content),
         contentHash: await sha256Hex(ch.content),
         updatedAt: now,
@@ -1707,6 +1739,28 @@ export function loadAISettings(fallback: AISettings): AISettings {
 
 export function saveAISettingsLocal(settings: AISettings): void {
   localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(settings));
+}
+
+const DEFAULT_LIBRARY_VIEW_KEY = 'the_archivist_default_library_view_v1';
+
+export function loadDefaultLibraryView(fallback: LibraryViewMode = 'cards'): LibraryViewMode {
+  try {
+    const raw = localStorage.getItem(DEFAULT_LIBRARY_VIEW_KEY);
+    if (raw === 'cards' || raw === 'list' || raw === 'grid' || raw === 'minimal') {
+      return raw;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveDefaultLibraryViewLocal(mode: LibraryViewMode): void {
+  try {
+    localStorage.setItem(DEFAULT_LIBRARY_VIEW_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function loadReadingSettings<T>(fallback: T): T {

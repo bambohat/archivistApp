@@ -16,6 +16,9 @@ import {
   CircleDot,
   Sun,
   ChevronRight,
+  ChevronLeft,
+  ChevronsLeft,
+  ChevronsRight,
   Clock,
   X,
 } from 'lucide-react';
@@ -100,6 +103,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [pendingBulkDelete, setPendingBulkDelete] = useState<string[] | null>(null);
   const [pendingDeleteFolder, setPendingDeleteFolder] = useState<Folder | null>(null);
+  const [jumpInput, setJumpInput] = useState('');
+  const [showJumpForm, setShowJumpForm] = useState(false);
+
+  const folderNameMap = useMemo(
+    () => new Map(folders.map((f) => [f.id, f.name])),
+    [folders]
+  );
 
   const activeFolder = useMemo(
     () => folders.find((f) => f.id === filters.folderId) || null,
@@ -433,7 +443,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const rtl = isMostlyRTL(`${story.title} ${story.excerpt}`);
                 const selected = selectedIds.has(story.id);
                 const ending = story.endingType ? ENDING_META[story.endingType] : null;
-                const folderName = folders.find((f) => f.id === story.folderId)?.name;
+                const folderName = story.folderId ? folderNameMap.get(story.folderId) : undefined;
                 const avatarSrc = getStoryDisplayImage(story);
 
                 if (viewMode === 'minimal') {
@@ -661,26 +671,106 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               })}
             </div>
 
-            {/* Pagination */}
+            {/* Instant Pagination + Custom Jump to Page */}
             {totalPages > 1 && (
-              <div className="flex items-center justify-center gap-3 mt-6">
-                <button
-                  disabled={page <= 1}
-                  onClick={() => onPageChange(page - 1)}
-                  className="px-4 py-2 rounded-xl bg-[#141416] border border-[#26262a] text-sm font-medium text-zinc-200 disabled:opacity-40"
-                >
-                  Previous
-                </button>
-                <span className="text-xs text-zinc-400 tabular-nums">
-                  Page {page} of {totalPages}
-                </span>
-                <button
-                  disabled={page >= totalPages}
-                  onClick={() => onPageChange(page + 1)}
-                  className="px-4 py-2 rounded-xl bg-[#141416] border border-[#26262a] text-sm font-medium text-zinc-200 disabled:opacity-40"
-                >
-                  Next
-                </button>
+              <div className="mt-6 flex flex-col items-center gap-3">
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => {
+                      onPageChange(1);
+                      window.scrollTo({ top: 0, behavior: 'auto' });
+                    }}
+                    aria-label="First page"
+                    className="h-10 w-10 rounded-xl bg-[#141416] border border-[#26262a] text-zinc-200 flex items-center justify-center disabled:opacity-35 hover:border-[#f5b800]/60 transition-colors"
+                  >
+                    <ChevronsLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => {
+                      onPageChange(page - 1);
+                      window.scrollTo({ top: 0, behavior: 'auto' });
+                    }}
+                    className="h-10 px-3.5 rounded-xl bg-[#141416] border border-[#26262a] text-sm font-medium text-zinc-200 flex items-center gap-1 disabled:opacity-35 hover:border-[#f5b800]/60 transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    Prev
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJumpInput(String(page));
+                      setShowJumpForm((v) => !v);
+                    }}
+                    className="h-10 px-3.5 rounded-xl bg-[#1c1c20] border border-[#323238] text-xs font-semibold text-zinc-200 tabular-nums hover:border-[#f5b800] hover:text-[#facc15] transition-colors"
+                    title="Tap to jump to any page"
+                  >
+                    Page {page} of {totalPages}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={page >= totalPages}
+                    onClick={() => {
+                      onPageChange(page + 1);
+                      window.scrollTo({ top: 0, behavior: 'auto' });
+                    }}
+                    className="h-10 px-3.5 rounded-xl bg-[#141416] border border-[#26262a] text-sm font-medium text-zinc-200 flex items-center gap-1 disabled:opacity-35 hover:border-[#f5b800]/60 transition-colors"
+                  >
+                    Next
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page >= totalPages}
+                    onClick={() => {
+                      onPageChange(totalPages);
+                      window.scrollTo({ top: 0, behavior: 'auto' });
+                    }}
+                    aria-label="Last page"
+                    className="h-10 w-10 rounded-xl bg-[#141416] border border-[#26262a] text-zinc-200 flex items-center justify-center disabled:opacity-35 hover:border-[#f5b800]/60 transition-colors"
+                  >
+                    <ChevronsRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {showJumpForm && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = parseInt(jumpInput, 10);
+                      if (!Number.isNaN(parsed)) {
+                        const target = Math.min(Math.max(1, parsed), totalPages);
+                        onPageChange(target);
+                        window.scrollTo({ top: 0, behavior: 'auto' });
+                        setShowJumpForm(false);
+                      }
+                    }}
+                    className="flex items-center gap-2 p-1.5 rounded-xl bg-[#121214] border border-[#2c2c31] animate-fade-in"
+                  >
+                    <label className="text-xs text-zinc-400 pl-2">Go to page</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={totalPages}
+                      inputMode="numeric"
+                      value={jumpInput}
+                      onChange={(e) => setJumpInput(e.target.value)}
+                      autoFocus
+                      className="w-20 h-9 rounded-lg bg-[#1c1c20] border border-[#323238] px-2.5 text-sm text-white text-center tabular-nums focus:outline-none focus:border-[#f5b800]"
+                    />
+                    <button
+                      type="submit"
+                      className="h-9 px-3.5 rounded-lg bg-[#f5b800] text-black text-xs font-bold hover:bg-[#facc15]"
+                    >
+                      Go
+                    </button>
+                  </form>
+                )}
               </div>
             )}
           </>

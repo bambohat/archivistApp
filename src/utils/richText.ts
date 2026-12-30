@@ -330,16 +330,22 @@ export function extractFirstImage(richHtml?: string, plainContent?: string): str
   return undefined;
 }
 
+const FAST_IMG_SRC_RE = /<img[^>]+src=["']([^"']+)["']/i;
+const FAST_MD_IMG_RE = /!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/i;
+
 export function getStoryDisplayImage(story: { coverImage?: string; firstImage?: string; richContent?: string; content?: string }): string | undefined {
   if (story.coverImage && isSafeImageSrc(story.coverImage)) return story.coverImage;
   if (story.firstImage && isSafeImageSrc(story.firstImage)) return story.firstImage;
-  if (story.richContent) {
-    const found = extractFirstImage(story.richContent);
-    if (found) return found;
-  }
-  if (story.content) {
-    const mdImg = story.content.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/i);
-    if (mdImg && isSafeImageSrc(mdImg[1])) return mdImg[1].trim();
+  // Fast fallback only if firstImage wasn't pre-cached on the story record
+  if (story.firstImage === undefined) {
+    if (story.richContent) {
+      const m = FAST_IMG_SRC_RE.exec(story.richContent);
+      if (m && isSafeImageSrc(m[1])) return m[1].trim();
+    }
+    if (story.content) {
+      const mdImg = FAST_MD_IMG_RE.exec(story.content);
+      if (mdImg && isSafeImageSrc(mdImg[1])) return mdImg[1].trim();
+    }
   }
   return undefined;
 }

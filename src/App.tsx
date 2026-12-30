@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_AI_SETTINGS,
   DEFAULT_FILTER_STATE,
@@ -21,6 +21,7 @@ import {
 } from './types/archive';
 import {
   archivistDB,
+  filterAndSortStories,
   loadAISettings,
   loadDefaultLibraryView,
   loadReadingSettings,
@@ -51,14 +52,12 @@ export default function App() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
 
-  const [storiesPage, setStoriesPage] = useState<Story[]>([]);
-  const [totalFiltered, setTotalFiltered] = useState(0);
   const [allStories, setAllStories] = useState<Story[]>([]);
-  const [allTags, setAllTags] = useState<string[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [stats, setStats] = useState<IndexStats | null>(null);
+  const refreshSeqRef = useRef(0);
 
   const [aiSettings, setAISettings] = useState<AISettings>(() =>
     loadAISettings(DEFAULT_AI_SETTINGS)
@@ -114,27 +113,23 @@ export default function App() {
     }, 3600);
   }, []);
 
-  const refreshData = useCallback(
-    async (nextFilters = filters, nextPage = page) => {
-      const [pageResult, fullStories, folderList, histList, backupList, st] = await Promise.all([
-        archivistDB.queryStories(nextFilters, nextPage, PAGE_SIZE),
-        archivistDB.getAllStories(),
-        archivistDB.getFolders(),
-        archivistDB.getHistory(),
-        archivistDB.getBackups(),
-        archivistDB.getStats(),
-      ]);
-      setStoriesPage(pageResult.items);
-      setTotalFiltered(pageResult.total);
-      setAllTags(pageResult.allTags);
-      setAllStories(fullStories);
-      setFolders(folderList);
-      setHistory(histList);
-      setBackups(backupList);
-      setStats(st);
-    },
-    [filters, page]
-  );
+  const refreshData = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    const [fullStories, folderList, histList, backupList, st] = await Promise.all([
+      archivistDB.getAllStories(),
+      archivistDB.getFolders(),
+      archivistDB.getHistory(),
+      archivistDB.getBackups(),
+      archivistDB.getStats(),
+    ]);
+    // Ignore stale out-of-order refreshes so rapid actions never jump backward
+    if (seq !== refreshSeqRef.current) return;
+    setAllStories(fullStories);
+    setFolders(folderList);
+    setHistory(histList);
+    setBackups(backupList);
+    setStats(st);
+  }, []);
 
   // Register Service Worker & Initialize DB + Check Android Share Target query params
   useEffect(() => {
@@ -158,7 +153,7 @@ export default function App() {
 
     (async () => {
       await archivistDB.ensureInitialized();
-      await refreshData(DEFAULT_FILTER_STATE, 1);
+      await refreshData();
       setReady(true);
 
       // Session auto-backup check
@@ -181,10 +176,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (!ready) return;
-    refreshData(filters, page);
-  }, [filters, page, ready, refreshData]);
+  // Instant 0ms in-memory filtering, sorting & pagination (never hits IndexedDB!)
+  const { filtered: filteredStories, allTags } = useMemo(
+    () => filterAndSortStories(allStories, filters),
+    [allStories, filters]
+  );
+  const totalFiltered = filteredStories.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const storiesPage = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredStories.slice(start, start + PAGE_SIZE);
+  }, [filteredStories, safePage]);
 
   const handleOpenStory = async (story: Story, targetChapterIndex?: number) => {
     const [chapters, bookmarks, analyses] = await Promise.all([
@@ -613,7 +616,9 @@ export default function App() {
   const handleRestoreBackupJson = async (jsonText: string) => {
     const parsed = JSON.parse(jsonText);
     const res = await archivistDB.restoreFromArchiveObject(parsed);
-    await refreshData(DEFAULT_FILTER_STATE, 1);
+    setFilters(DEFAULT_FILTER_STATE);
+    setPage(1);
+    await refreshData();
     notify(`Restored ${res.storiesRestored} stories and rebuilt indexes.`, 'success');
   };
 
@@ -623,7 +628,10 @@ export default function App() {
     notify('Rebuilt full-text and semantic vector indexes.', 'success');
   };
 
-  const favoritesCount = allStories.filter((s) => s.favorite).length;
+  const favoritesCount = useMemo(
+    () => allStories.reduce((acc, s) => acc + (s.favorite ? 1 : 0), 0),
+    [allStories]
+  );
 
   return (
     <div className="min-h-screen bg-black text-zinc-100 lg:pl-60">
@@ -654,10 +662,10 @@ export default function App() {
               folders={folders}
               history={history}
               filters={filters}
-              page={page}
+              page={safePage}
               pageSize={PAGE_SIZE}
               defaultViewMode={defaultLibraryView}
-              onPageChange={setPage}
+              onPageChange={(nextPage) => setPage(Math.min(Math.max(1, nextPage), totalPages))}
               onFiltersChange={(next) => {
                 setFilters(next);
                 setPage(1);

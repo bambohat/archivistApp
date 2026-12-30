@@ -434,80 +434,12 @@ class ArchivistDatabase {
     pageSize = 24
   ): Promise<{ items: Story[]; total: number; allTags: string[] }> {
     const all = await this.getAllStories();
-    const tagSet = new Set<string>();
-    for (const s of all) {
-      for (const t of s.tags) tagSet.add(t);
-    }
-
-    const q = normalizeMultilingual(filters.query.trim());
-
-    const filtered = all.filter((s) => {
-      if (filters.favoritesOnly && !s.favorite) return false;
-      if (filters.folderId !== null && s.folderId !== filters.folderId) return false;
-      if (filters.readingStatus.length > 0 && !filters.readingStatus.includes(s.readingStatus)) return false;
-      if (filters.endingTypes.length > 0) {
-        if (!s.endingType || !filters.endingTypes.includes(s.endingType)) return false;
-      }
-      if (filters.genres.length > 0 && !filters.genres.some((g) => s.genres.includes(g) || s.tags.includes(g))) {
-        return false;
-      }
-      if (filters.tones.length > 0 && !filters.tones.some((t) => s.tone.toLowerCase() === t.toLowerCase())) {
-        return false;
-      }
-      if (filters.includeTags.length > 0) {
-        const lowerTags = new Set(s.tags.map((t) => normalizeMultilingual(t)));
-        if (!filters.includeTags.every((t) => lowerTags.has(normalizeMultilingual(t)))) return false;
-      }
-      if (filters.excludeTags.length > 0) {
-        const lowerTags = new Set(s.tags.map((t) => normalizeMultilingual(t)));
-        if (filters.excludeTags.some((t) => lowerTags.has(normalizeMultilingual(t)))) return false;
-      }
-      if (filters.includeWarnings.length > 0) {
-        if (!filters.includeWarnings.every((w) => s.warnings.includes(w))) return false;
-      }
-      if (filters.excludeWarnings.length > 0) {
-        if (filters.excludeWarnings.some((w) => s.warnings.includes(w))) return false;
-      }
-      if (filters.wordCountRange !== 'any') {
-        const wc = s.wordCount;
-        if (filters.wordCountRange === 'short' && wc >= 2000) return false;
-        if (filters.wordCountRange === 'medium' && (wc < 2000 || wc > 10000)) return false;
-        if (filters.wordCountRange === 'long' && (wc <= 10000 || wc > 50000)) return false;
-        if (filters.wordCountRange === 'novel' && wc <= 50000) return false;
-        if (filters.wordCountRange === 'custom') {
-          const val = filters.customWordCountValue;
-          const maxVal = filters.customWordCountMax;
-          if (filters.customWordCountOp === 'exact' && val !== null && wc !== val) return false;
-          if (filters.customWordCountOp === 'lt' && val !== null && wc >= val) return false;
-          if (filters.customWordCountOp === 'gt' && val !== null && wc <= val) return false;
-          if (filters.customWordCountOp === 'between') {
-            if (val !== null && wc < val) return false;
-            if (maxVal !== null && wc > maxVal) return false;
-          }
-        }
-      }
-      if (q) {
-        const hay = normalizeMultilingual(
-          `${s.title} ${s.author} ${s.excerpt} ${s.tags.join(' ')} ${s.genres.join(' ')} ${s.tone}`
-        );
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    filtered.sort((a, b) => {
-      const dir = filters.sortDir === 'asc' ? 1 : -1;
-      if (filters.sortBy === 'title') return a.title.localeCompare(b.title) * dir;
-      if (filters.sortBy === 'word_count') return (a.wordCount - b.wordCount) * dir;
-      if (filters.sortBy === 'last_read') return ((a.lastReadAt || 0) - (b.lastReadAt || 0)) * dir;
-      return (a.createdAt - b.createdAt) * dir;
-    });
-
+    const { filtered, allTags } = filterAndSortStories(all, filters);
     const start = (page - 1) * pageSize;
     return {
       items: filtered.slice(start, start + pageSize),
       total: filtered.length,
-      allTags: Array.from(tagSet).sort((a, b) => a.localeCompare(b)),
+      allTags,
     };
   }
 
@@ -1722,6 +1654,85 @@ class ArchivistDatabase {
 }
 
 export const archivistDB = new ArchivistDatabase();
+
+export function filterAndSortStories(
+  all: Story[],
+  filters: FilterState
+): { filtered: Story[]; allTags: string[] } {
+  const tagSet = new Set<string>();
+  for (const s of all) {
+    for (const t of s.tags) tagSet.add(t);
+  }
+
+  const q = normalizeMultilingual(filters.query.trim());
+  const incTagsNorm = filters.includeTags.map((t) => normalizeMultilingual(t));
+  const excTagsNorm = filters.excludeTags.map((t) => normalizeMultilingual(t));
+  const tonesLower = filters.tones.map((t) => t.toLowerCase());
+
+  const filtered = all.filter((s) => {
+    if (filters.favoritesOnly && !s.favorite) return false;
+    if (filters.folderId !== null && s.folderId !== filters.folderId) return false;
+    if (filters.readingStatus.length > 0 && !filters.readingStatus.includes(s.readingStatus)) return false;
+    if (filters.endingTypes.length > 0) {
+      if (!s.endingType || !filters.endingTypes.includes(s.endingType)) return false;
+    }
+    if (filters.genres.length > 0 && !filters.genres.some((g) => s.genres.includes(g) || s.tags.includes(g))) {
+      return false;
+    }
+    if (tonesLower.length > 0 && !tonesLower.includes(s.tone.toLowerCase())) {
+      return false;
+    }
+    if (incTagsNorm.length > 0 || excTagsNorm.length > 0) {
+      const lowerTags = new Set(s.tags.map((t) => normalizeMultilingual(t)));
+      if (incTagsNorm.length > 0 && !incTagsNorm.every((t) => lowerTags.has(t))) return false;
+      if (excTagsNorm.length > 0 && excTagsNorm.some((t) => lowerTags.has(t))) return false;
+    }
+    if (filters.includeWarnings.length > 0) {
+      if (!filters.includeWarnings.every((w) => s.warnings.includes(w))) return false;
+    }
+    if (filters.excludeWarnings.length > 0) {
+      if (filters.excludeWarnings.some((w) => s.warnings.includes(w))) return false;
+    }
+    if (filters.wordCountRange !== 'any') {
+      const wc = s.wordCount;
+      if (filters.wordCountRange === 'short' && wc >= 2000) return false;
+      if (filters.wordCountRange === 'medium' && (wc < 2000 || wc > 10000)) return false;
+      if (filters.wordCountRange === 'long' && (wc <= 10000 || wc > 50000)) return false;
+      if (filters.wordCountRange === 'novel' && wc <= 50000) return false;
+      if (filters.wordCountRange === 'custom') {
+        const val = filters.customWordCountValue;
+        const maxVal = filters.customWordCountMax;
+        if (filters.customWordCountOp === 'exact' && val !== null && wc !== val) return false;
+        if (filters.customWordCountOp === 'lt' && val !== null && wc >= val) return false;
+        if (filters.customWordCountOp === 'gt' && val !== null && wc <= val) return false;
+        if (filters.customWordCountOp === 'between') {
+          if (val !== null && wc < val) return false;
+          if (maxVal !== null && wc > maxVal) return false;
+        }
+      }
+    }
+    if (q) {
+      const hay = normalizeMultilingual(
+        `${s.title} ${s.author} ${s.excerpt} ${s.tags.join(' ')} ${s.genres.join(' ')} ${s.tone}`
+      );
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const dir = filters.sortDir === 'asc' ? 1 : -1;
+  filtered.sort((a, b) => {
+    if (filters.sortBy === 'title') return a.title.localeCompare(b.title) * dir;
+    if (filters.sortBy === 'word_count') return (a.wordCount - b.wordCount) * dir;
+    if (filters.sortBy === 'last_read') return ((a.lastReadAt || 0) - (b.lastReadAt || 0)) * dir;
+    return (a.createdAt - b.createdAt) * dir;
+  });
+
+  return {
+    filtered,
+    allTags: Array.from(tagSet).sort((a, b) => a.localeCompare(b)),
+  };
+}
 
 // Settings stored locally in browser localStorage (never sent automatically anywhere)
 const AI_SETTINGS_KEY = 'the_archivist_ai_settings_v1';

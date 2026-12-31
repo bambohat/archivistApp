@@ -168,6 +168,10 @@ export interface TaggingProfile {
   canonicalGenres: string[];
   canonicalIntensities: string[];
   canonicalEndings: string[];
+  endingDefinitions: Record<string, string>;
+  intensityDefinitions: Record<string, string>;
+  genreDefinitions: Record<string, string>;
+  tagDefinitions: Record<string, string>;
   aliases: Record<string, string>;
   bannedTags: string[];
   strictMode: boolean;

@@ -22,6 +22,7 @@ import {
   type DetectedSeriesGroup,
 } from '../utils/seriesLinker';
 import { generateUUID } from '../utils/textTools';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface SeriesManagerModalProps {
   open: boolean;
@@ -65,6 +66,13 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
   const [manualSearch, setManualSearch] = useState('');
   const [manualSelectedIds, setManualSelectedIds] = useState<string[]>([]);
   const [manualSeriesTitle, setManualSeriesTitle] = useState('');
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   const fingerprintedCount = useMemo(
     () => stories.filter((s) => Boolean(s.aiFingerprint)).length,
@@ -857,7 +865,15 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleRemoveDetectedMember(g.id, m.story.id)}
+                                    onClick={() =>
+                                      setPendingConfirm({
+                                        title: 'Remove from detected group?',
+                                        message: `Remove "${m.story.title}" from this suggested series group?`,
+                                        confirmLabel: 'Remove',
+                                        tone: 'danger',
+                                        onConfirm: () => handleRemoveDetectedMember(g.id, m.story.id),
+                                      })
+                                    }
                                     className="p-0.5 text-zinc-500 hover:text-red-300"
                                     title="Remove from group"
                                   >
@@ -944,7 +960,15 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleUnlinkSeries(ser.seriesId)}
+                        onClick={() =>
+                          setPendingConfirm({
+                            title: 'Unlink entire series?',
+                            message: `Unlink all ${ser.stories.length} parts of "${ser.title}"? The stories themselves will NOT be deleted.`,
+                            confirmLabel: 'Unlink Series',
+                            tone: 'danger',
+                            onConfirm: () => handleUnlinkSeries(ser.seriesId),
+                          })
+                        }
                         className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#1d1d22] border border-[#2f2f37] text-[11px] text-zinc-300 hover:text-red-300 hover:border-red-500/40 flex items-center gap-1"
                       >
                         <Unlink className="w-3 h-3" /> Unlink
@@ -990,7 +1014,15 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRemoveExistingPart(st)}
+                            onClick={() =>
+                              setPendingConfirm({
+                                title: 'Remove part from series?',
+                                message: `Unlink "${st.title}" from "${ser.title}"? The story will stay in your library.`,
+                                confirmLabel: 'Remove Part',
+                                tone: 'danger',
+                                onConfirm: () => handleRemoveExistingPart(st),
+                              })
+                            }
                             className="p-1 text-zinc-500 hover:text-red-300"
                             title="Remove this part"
                           >
@@ -1039,7 +1071,14 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            setManualSelectedIds((prev) => prev.filter((x) => x !== id))
+                            setPendingConfirm({
+                              title: 'Remove from selection?',
+                              message: `Remove "${st.title}" from your manual series list?`,
+                              confirmLabel: 'Remove',
+                              tone: 'danger',
+                              onConfirm: () =>
+                                setManualSelectedIds((prev) => prev.filter((x) => x !== id)),
+                            })
                           }
                           className="text-zinc-400 hover:text-red-300"
                         >
@@ -1108,6 +1147,20 @@ export const SeriesManagerModal: React.FC<SeriesManagerModalProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        tone={pendingConfirm?.tone ?? 'danger'}
+        onConfirm={async () => {
+          const action = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          if (action) await action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

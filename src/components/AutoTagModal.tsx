@@ -12,6 +12,7 @@ import {
   Wand2,
   Plus,
   RotateCcw,
+  BookOpen,
 } from 'lucide-react';
 import type { AISettings, Story, TaggingProfile } from '../types/archive';
 import { archivistDB } from '../db/database';
@@ -25,6 +26,7 @@ import {
   normalizeTagsWithProfile,
   resolveCanonicalFromList,
 } from '../utils/tagTaxonomy';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface AutoTagModalProps {
   open: boolean;
@@ -118,9 +120,27 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   const [newAliasTo, setNewAliasTo] = useState('');
   const [newBannedTag, setNewBannedTag] = useState('');
 
+  // Inline "Meaning / Rule" editors
+  const [showEndingDefs, setShowEndingDefs] = useState(true);
+  const [showIntensityDefs, setShowIntensityDefs] = useState(false);
+  const [showGenreDefs, setShowGenreDefs] = useState(false);
+  const [showTagDefs, setShowTagDefs] = useState(false);
+  const [tagDefFilter, setTagDefFilter] = useState('');
+  const [tagDefOnlyDefined, setTagDefOnlyDefined] = useState(false);
+
   // Unify tab state
   const [dropUnknownOnUnify, setDropUnknownOnUnify] = useState(false);
   const [unifying, setUnifying] = useState(false);
+
+  // Accidental-tap protection dialog
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    requireAcknowledge?: boolean;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   const stopRef = useRef(false);
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
@@ -400,6 +420,44 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     if (!t) return list;
     if (list.some((x) => x.toLowerCase() === t.toLowerCase())) return list;
     return [...list, t];
+  };
+
+  type DefField = 'endingDefinitions' | 'intensityDefinitions' | 'genreDefinitions' | 'tagDefinitions';
+
+  const setDefinition = (field: DefField, rawKey: string, value: string) => {
+    const k = rawKey.trim();
+    if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+    const current = { ...(taggingProfile[field] || {}) };
+    if (value.length === 0) {
+      delete current[k];
+    } else {
+      current[k] = value.slice(0, 280);
+    }
+    updateProfile({ [field]: current } as Partial<TaggingProfile>);
+  };
+
+  const countDefined = (items: string[], map: Record<string, string> | undefined): number => {
+    if (!map) return 0;
+    const lowerMap = new Set(Object.entries(map).filter(([, v]) => v.trim()).map(([k]) => k.toLowerCase()));
+    return items.filter((item) => lowerMap.has(item.toLowerCase())).length;
+  };
+
+  const getDefValue = (map: Record<string, string> | undefined, key: string): string => {
+    if (!map) return '';
+    if (Object.prototype.hasOwnProperty.call(map, key)) return map[key] || '';
+    const matchKey = Object.keys(map).find((k) => k.toLowerCase() === key.toLowerCase());
+    return matchKey ? map[matchKey] || '' : '';
+  };
+
+  const deleteItemWithDef = (
+    listField: 'canonicalEndings' | 'canonicalIntensities' | 'canonicalGenres' | 'canonicalTags',
+    defField: DefField,
+    target: string
+  ) => {
+    const nextList = taggingProfile[listField].filter((x) => x !== target);
+    const nextDefs = { ...(taggingProfile[defField] || {}) };
+    delete nextDefs[target];
+    updateProfile({ [listField]: nextList, [defField]: nextDefs } as Partial<TaggingProfile>);
   };
 
   return (
@@ -766,10 +824,20 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    onChangeTaggingProfile(DEFAULT_TAGGING_PROFILE);
-                    onNotify('Reset all approved lists & prompt to defaults.', 'info');
-                  }}
+                  onClick={() =>
+                    setPendingConfirm({
+                      title: 'Reset all approved lists & prompt?',
+                      message:
+                        'This will erase all your custom tags, genres, intensities, endings, rules, aliases, banned tags, and custom prompt and restore the defaults.',
+                      confirmLabel: 'Reset All',
+                      tone: 'warning',
+                      requireAcknowledge: true,
+                      onConfirm: () => {
+                        onChangeTaggingProfile(DEFAULT_TAGGING_PROFILE);
+                        onNotify('Reset all approved lists & prompt to defaults.', 'info');
+                      },
+                    })
+                  }
                   className="shrink-0 text-[11px] text-zinc-400 hover:text-[#f5b800] flex items-center gap-1"
                 >
                   <RotateCcw className="w-3 h-3" /> Reset
@@ -888,20 +956,30 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
               </div>
 
               {/* Approved Ending Types */}
-              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-sky-400">
                     Approved Ending Types ({taggingProfile.canonicalEndings.length})
                   </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={taggingProfile.strictEnding}
-                      onChange={(e) => updateProfile({ strictEnding: e.target.checked })}
-                      className="w-3.5 h-3.5 accent-[#f5b800]"
-                    />
-                    Strict list only
-                  </label>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowEndingDefs((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-300 hover:text-sky-200"
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      {showEndingDefs ? 'Hide rules' : `Rules (${countDefined(taggingProfile.canonicalEndings, taggingProfile.endingDefinitions)})`}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={taggingProfile.strictEnding}
+                        onChange={(e) => updateProfile({ strictEnding: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-[#f5b800]"
+                      />
+                      Strict only
+                    </label>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -911,10 +989,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        updateProfile({
-                          canonicalEndings: addUnique(taggingProfile.canonicalEndings, newCanonicalEnding),
-                        });
-                        setNewCanonicalEnding('');
+                        const added = newCanonicalEnding.trim();
+                        if (added) {
+                          updateProfile({
+                            canonicalEndings: addUnique(taggingProfile.canonicalEndings, added),
+                          });
+                          setNewCanonicalEnding('');
+                          setShowEndingDefs(true);
+                        }
                       }
                     }}
                     placeholder="Add ending (e.g. Bittersweet, Cliffhanger)..."
@@ -923,10 +1005,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      updateProfile({
-                        canonicalEndings: addUnique(taggingProfile.canonicalEndings, newCanonicalEnding),
-                      });
-                      setNewCanonicalEnding('');
+                      const added = newCanonicalEnding.trim();
+                      if (added) {
+                        updateProfile({
+                          canonicalEndings: addUnique(taggingProfile.canonicalEndings, added),
+                        });
+                        setNewCanonicalEnding('');
+                        setShowEndingDefs(true);
+                      }
                     }}
                     className="px-3 h-8 rounded-lg bg-[#f5b800] text-black text-xs font-bold"
                   >
@@ -934,38 +1020,89 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {taggingProfile.canonicalEndings.map((e) => (
-                    <button
-                      key={e}
-                      type="button"
-                      onClick={() =>
-                        updateProfile({
-                          canonicalEndings: taggingProfile.canonicalEndings.filter((x) => x !== e),
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#111114] border border-sky-500/35 text-[11px] text-sky-200 hover:border-red-500/60 hover:text-red-200"
-                    >
-                      {e} <X className="w-2.5 h-2.5 opacity-70" />
-                    </button>
-                  ))}
+                  {taggingProfile.canonicalEndings.map((e) => {
+                    const hasDef = Boolean(getDefValue(taggingProfile.endingDefinitions, e).trim());
+                    return (
+                      <span
+                        key={e}
+                        className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-[#111114] border border-sky-500/35 text-[11px] text-sky-200"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setShowEndingDefs(true)}
+                          className="inline-flex items-center gap-1 hover:text-white"
+                          title={hasDef ? getDefValue(taggingProfile.endingDefinitions, e) : 'Click to define meaning'}
+                        >
+                          {hasDef && <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />}
+                          {e}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({
+                              title: `Remove ending "${e}"?`,
+                              message: `Remove "${e}" and its meaning rule from your Approved Ending Types list?`,
+                              confirmLabel: 'Remove Ending',
+                              tone: 'danger',
+                              onConfirm: () =>
+                                deleteItemWithDef('canonicalEndings', 'endingDefinitions', e),
+                            })
+                          }
+                          className="p-0.5 text-zinc-500 hover:text-red-300"
+                          aria-label={`Remove ${e}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
+                {showEndingDefs && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#26262e]">
+                    <p className="text-[10px] text-zinc-400">
+                      Explain what each ending means to you so the AI stops guessing randomly:
+                    </p>
+                    {taggingProfile.canonicalEndings.map((e) => (
+                      <div key={e} className="grid grid-cols-[92px_1fr] items-center gap-2">
+                        <span className="text-[11px] font-semibold text-sky-300 truncate">{e}</span>
+                        <input
+                          type="text"
+                          value={getDefValue(taggingProfile.endingDefinitions, e)}
+                          onChange={(ev) => setDefinition('endingDefinitions', e, ev.target.value)}
+                          placeholder={`When should AI pick "${e}"?`}
+                          className="h-8 bg-[#111114] border border-[#2c2c31] rounded-lg px-2.5 text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-400"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Approved Intensity Levels */}
-              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-amber-300">
                     Approved Intensity Levels ({taggingProfile.canonicalIntensities.length})
                   </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={taggingProfile.strictIntensity}
-                      onChange={(e) => updateProfile({ strictIntensity: e.target.checked })}
-                      className="w-3.5 h-3.5 accent-[#f5b800]"
-                    />
-                    Strict list only
-                  </label>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowIntensityDefs((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200"
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      {showIntensityDefs ? 'Hide rules' : `Rules (${countDefined(taggingProfile.canonicalIntensities, taggingProfile.intensityDefinitions)})`}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={taggingProfile.strictIntensity}
+                        onChange={(e) => updateProfile({ strictIntensity: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-[#f5b800]"
+                      />
+                      Strict only
+                    </label>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -975,13 +1112,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        updateProfile({
-                          canonicalIntensities: addUnique(
-                            taggingProfile.canonicalIntensities,
-                            newCanonicalIntensity
-                          ),
-                        });
-                        setNewCanonicalIntensity('');
+                        const added = newCanonicalIntensity.trim();
+                        if (added) {
+                          updateProfile({
+                            canonicalIntensities: addUnique(taggingProfile.canonicalIntensities, added),
+                          });
+                          setNewCanonicalIntensity('');
+                          setShowIntensityDefs(true);
+                        }
                       }
                     }}
                     placeholder="Add level (e.g. Extreme, Soft)..."
@@ -990,13 +1128,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      updateProfile({
-                        canonicalIntensities: addUnique(
-                          taggingProfile.canonicalIntensities,
-                          newCanonicalIntensity
-                        ),
-                      });
-                      setNewCanonicalIntensity('');
+                      const added = newCanonicalIntensity.trim();
+                      if (added) {
+                        updateProfile({
+                          canonicalIntensities: addUnique(taggingProfile.canonicalIntensities, added),
+                        });
+                        setNewCanonicalIntensity('');
+                        setShowIntensityDefs(true);
+                      }
                     }}
                     className="px-3 h-8 rounded-lg bg-[#f5b800] text-black text-xs font-bold"
                   >
@@ -1004,38 +1143,89 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {taggingProfile.canonicalIntensities.map((lv) => (
-                    <button
-                      key={lv}
-                      type="button"
-                      onClick={() =>
-                        updateProfile({
-                          canonicalIntensities: taggingProfile.canonicalIntensities.filter((x) => x !== lv),
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#111114] border border-amber-500/35 text-[11px] text-amber-200 hover:border-red-500/60 hover:text-red-200"
-                    >
-                      {lv} <X className="w-2.5 h-2.5 opacity-70" />
-                    </button>
-                  ))}
+                  {taggingProfile.canonicalIntensities.map((lv) => {
+                    const hasDef = Boolean(getDefValue(taggingProfile.intensityDefinitions, lv).trim());
+                    return (
+                      <span
+                        key={lv}
+                        className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-[#111114] border border-amber-500/35 text-[11px] text-amber-200"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setShowIntensityDefs(true)}
+                          className="inline-flex items-center gap-1 hover:text-white"
+                          title={hasDef ? getDefValue(taggingProfile.intensityDefinitions, lv) : 'Click to define meaning'}
+                        >
+                          {hasDef && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
+                          {lv}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({
+                              title: `Remove intensity "${lv}"?`,
+                              message: `Remove "${lv}" and its meaning rule from your Approved Intensity Levels list?`,
+                              confirmLabel: 'Remove Level',
+                              tone: 'danger',
+                              onConfirm: () =>
+                                deleteItemWithDef('canonicalIntensities', 'intensityDefinitions', lv),
+                            })
+                          }
+                          className="p-0.5 text-zinc-500 hover:text-red-300"
+                          aria-label={`Remove ${lv}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
+                {showIntensityDefs && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#26262e]">
+                    <p className="text-[10px] text-zinc-400">
+                      Define your own scale for Mild, Medium, Intense, or custom levels:
+                    </p>
+                    {taggingProfile.canonicalIntensities.map((lv) => (
+                      <div key={lv} className="grid grid-cols-[92px_1fr] items-center gap-2">
+                        <span className="text-[11px] font-semibold text-amber-300 truncate">{lv}</span>
+                        <input
+                          type="text"
+                          value={getDefValue(taggingProfile.intensityDefinitions, lv)}
+                          onChange={(ev) => setDefinition('intensityDefinitions', lv, ev.target.value)}
+                          placeholder={`What counts as "${lv}"?`}
+                          className="h-8 bg-[#111114] border border-[#2c2c31] rounded-lg px-2.5 text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Approved Genres & Themes */}
-              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-emerald-400">
                     Approved Genres &amp; Themes ({taggingProfile.canonicalGenres.length})
                   </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={taggingProfile.strictGenres}
-                      onChange={(e) => updateProfile({ strictGenres: e.target.checked })}
-                      className="w-3.5 h-3.5 accent-[#f5b800]"
-                    />
-                    Strict list only
-                  </label>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowGenreDefs((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 hover:text-emerald-200"
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      {showGenreDefs ? 'Hide rules' : `Rules (${countDefined(taggingProfile.canonicalGenres, taggingProfile.genreDefinitions)})`}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={taggingProfile.strictGenres}
+                        onChange={(e) => updateProfile({ strictGenres: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-[#f5b800]"
+                      />
+                      Strict only
+                    </label>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -1045,10 +1235,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        updateProfile({
-                          canonicalGenres: addUnique(taggingProfile.canonicalGenres, newCanonicalGenre),
-                        });
-                        setNewCanonicalGenre('');
+                        const added = newCanonicalGenre.trim();
+                        if (added) {
+                          updateProfile({
+                            canonicalGenres: addUnique(taggingProfile.canonicalGenres, added),
+                          });
+                          setNewCanonicalGenre('');
+                          setShowGenreDefs(true);
+                        }
                       }
                     }}
                     placeholder="Add genre/theme..."
@@ -1057,10 +1251,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      updateProfile({
-                        canonicalGenres: addUnique(taggingProfile.canonicalGenres, newCanonicalGenre),
-                      });
-                      setNewCanonicalGenre('');
+                      const added = newCanonicalGenre.trim();
+                      if (added) {
+                        updateProfile({
+                          canonicalGenres: addUnique(taggingProfile.canonicalGenres, added),
+                        });
+                        setNewCanonicalGenre('');
+                        setShowGenreDefs(true);
+                      }
                     }}
                     className="px-3 h-8 rounded-lg bg-[#f5b800] text-black text-xs font-bold"
                   >
@@ -1068,38 +1266,89 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                  {taggingProfile.canonicalGenres.map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() =>
-                        updateProfile({
-                          canonicalGenres: taggingProfile.canonicalGenres.filter((x) => x !== g),
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#111114] border border-emerald-500/30 text-[10px] text-emerald-200 hover:border-red-500/60 hover:text-red-200"
-                    >
-                      {g} <X className="w-2.5 h-2.5 opacity-70" />
-                    </button>
-                  ))}
+                  {taggingProfile.canonicalGenres.map((g) => {
+                    const hasDef = Boolean(getDefValue(taggingProfile.genreDefinitions, g).trim());
+                    return (
+                      <span
+                        key={g}
+                        className="inline-flex items-center gap-1 pl-2 pr-1.5 py-0.5 rounded-full bg-[#111114] border border-emerald-500/30 text-[10px] text-emerald-200"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setShowGenreDefs(true)}
+                          className="inline-flex items-center gap-1 hover:text-white"
+                          title={hasDef ? getDefValue(taggingProfile.genreDefinitions, g) : 'Click to define meaning'}
+                        >
+                          {hasDef && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+                          {g}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({
+                              title: `Remove genre "${g}"?`,
+                              message: `Remove "${g}" and its meaning rule from your Approved Genres & Themes list?`,
+                              confirmLabel: 'Remove Genre',
+                              tone: 'danger',
+                              onConfirm: () =>
+                                deleteItemWithDef('canonicalGenres', 'genreDefinitions', g),
+                            })
+                          }
+                          className="p-0.5 text-zinc-500 hover:text-red-300"
+                          aria-label={`Remove ${g}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
+                {showGenreDefs && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#26262e] max-h-60 overflow-y-auto pr-1">
+                    <p className="text-[10px] text-zinc-400">
+                      Explain what each genre means in your archive:
+                    </p>
+                    {taggingProfile.canonicalGenres.map((g) => (
+                      <div key={g} className="grid grid-cols-[96px_1fr] items-center gap-2">
+                        <span className="text-[11px] font-semibold text-emerald-300 truncate">{g}</span>
+                        <input
+                          type="text"
+                          value={getDefValue(taggingProfile.genreDefinitions, g)}
+                          onChange={(ev) => setDefinition('genreDefinitions', g, ev.target.value)}
+                          placeholder={`Define "${g}"...`}
+                          className="h-8 bg-[#111114] border border-[#2c2c31] rounded-lg px-2.5 text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Approved Canonical Tags */}
-              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold uppercase tracking-wider text-[#f5b800]">
                     Approved Tags ({taggingProfile.canonicalTags.length})
                   </label>
-                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={taggingProfile.strictMode}
-                      onChange={(e) => updateProfile({ strictMode: e.target.checked })}
-                      className="w-3.5 h-3.5 accent-[#f5b800]"
-                    />
-                    Strict list only
-                  </label>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowTagDefs((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#facc15] hover:text-yellow-200"
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      {showTagDefs ? 'Hide rules' : `Rules (${countDefined(taggingProfile.canonicalTags, taggingProfile.tagDefinitions)})`}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={taggingProfile.strictMode}
+                        onChange={(e) => updateProfile({ strictMode: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-[#f5b800]"
+                      />
+                      Strict only
+                    </label>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -1109,10 +1358,16 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        updateProfile({
-                          canonicalTags: addUnique(taggingProfile.canonicalTags, newCanonicalTag),
-                        });
-                        setNewCanonicalTag('');
+                        const added = newCanonicalTag.trim();
+                        if (added) {
+                          updateProfile({
+                            canonicalTags: addUnique(taggingProfile.canonicalTags, added),
+                          });
+                          setNewCanonicalTag('');
+                          setTagDefFilter(added);
+                          setTagDefOnlyDefined(false);
+                          setShowTagDefs(true);
+                        }
                       }
                     }}
                     placeholder="Add approved tag..."
@@ -1121,10 +1376,16 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      updateProfile({
-                        canonicalTags: addUnique(taggingProfile.canonicalTags, newCanonicalTag),
-                      });
-                      setNewCanonicalTag('');
+                      const added = newCanonicalTag.trim();
+                      if (added) {
+                        updateProfile({
+                          canonicalTags: addUnique(taggingProfile.canonicalTags, added),
+                        });
+                        setNewCanonicalTag('');
+                        setTagDefFilter(added);
+                        setTagDefOnlyDefined(false);
+                        setShowTagDefs(true);
+                      }
                     }}
                     className="px-3 h-8 rounded-lg bg-[#f5b800] text-black text-xs font-bold flex items-center gap-1"
                   >
@@ -1132,29 +1393,123 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl bg-[#0e0e10] border border-[#222228]">
-                  {taggingProfile.canonicalTags.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() =>
-                        updateProfile({
-                          canonicalTags: taggingProfile.canonicalTags.filter((c) => c !== t),
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#18181b] border border-[#2e2e36] text-[10px] text-zinc-200 hover:border-red-500/60 hover:text-red-200"
-                    >
-                      {t}
-                      <X className="w-2.5 h-2.5 opacity-60" />
-                    </button>
-                  ))}
+                  {taggingProfile.canonicalTags.map((t) => {
+                    const hasDef = Boolean(getDefValue(taggingProfile.tagDefinitions, t).trim());
+                    return (
+                      <span
+                        key={t}
+                        className="inline-flex items-center gap-1 pl-2 pr-1.5 py-0.5 rounded-full bg-[#18181b] border border-[#2e2e36] text-[10px] text-zinc-200"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTagDefFilter(t);
+                            setTagDefOnlyDefined(false);
+                            setShowTagDefs(true);
+                          }}
+                          className="inline-flex items-center gap-1 hover:text-[#facc15]"
+                          title={hasDef ? getDefValue(taggingProfile.tagDefinitions, t) : 'Tap to write a meaning for the AI'}
+                        >
+                          {hasDef && <span className="w-1.5 h-1.5 rounded-full bg-[#f5b800] shrink-0" />}
+                          {t}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({
+                              title: `Remove tag "${t}"?`,
+                              message: `Remove "${t}" and its meaning rule from your Approved Tags list?`,
+                              confirmLabel: 'Remove Tag',
+                              tone: 'danger',
+                              onConfirm: () =>
+                                deleteItemWithDef('canonicalTags', 'tagDefinitions', t),
+                            })
+                          }
+                          className="p-0.5 text-zinc-500 hover:text-red-300"
+                          aria-label={`Remove ${t}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
+                {showTagDefs && (() => {
+                  const q = tagDefFilter.trim().toLowerCase();
+                  const filteredTags = taggingProfile.canonicalTags.filter((t) => {
+                    if (q && !t.toLowerCase().includes(q)) return false;
+                    if (tagDefOnlyDefined && !getDefValue(taggingProfile.tagDefinitions, t).trim()) return false;
+                    return true;
+                  });
+                  return (
+                    <div className="space-y-2 pt-2 border-t border-[#26262e]">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={tagDefFilter}
+                          onChange={(ev) => setTagDefFilter(ev.target.value)}
+                          placeholder="Search tag to edit its meaning..."
+                          className="flex-1 h-8 bg-[#111114] border border-[#2c2c31] rounded-lg px-2.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800]"
+                        />
+                        {tagDefFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setTagDefFilter('')}
+                            className="text-[11px] text-zinc-400 hover:text-white px-1.5"
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <label className="flex items-center gap-1 text-[10px] text-zinc-400 cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={tagDefOnlyDefined}
+                            onChange={(ev) => setTagDefOnlyDefined(ev.target.checked)}
+                            className="w-3 h-3 accent-[#f5b800]"
+                          />
+                          Defined only
+                        </label>
+                      </div>
+                      <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                        {filteredTags.length === 0 ? (
+                          <p className="text-[11px] text-zinc-500 text-center py-3">
+                            No tags match that filter.
+                          </p>
+                        ) : (
+                          filteredTags.map((t) => (
+                            <div key={t} className="grid grid-cols-[110px_1fr] items-center gap-2">
+                              <span className="text-[11px] font-semibold text-[#facc15] truncate" title={t}>
+                                {t}
+                              </span>
+                              <input
+                                type="text"
+                                value={getDefValue(taggingProfile.tagDefinitions, t)}
+                                onChange={(ev) => setDefinition('tagDefinitions', t, ev.target.value)}
+                                placeholder={`Define what "${t}" means (optional)...`}
+                                className="h-8 bg-[#111114] border border-[#2c2c31] rounded-lg px-2.5 text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-[#f5b800]"
+                              />
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <p className="text-[10px] text-zinc-500">
+                        Tip: Tags with a gold dot have a custom meaning sent to the AI every time. Leave plain tags blank to keep prompts fast.
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Alias Mapping */}
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-                  Tag Unification Aliases ({aliasEntries.length})
-                </label>
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                    Tag Unification Aliases ({aliasEntries.length})
+                  </label>
+                  <p className="text-[10px] text-zinc-500 mt-0.5">
+                    Auto find-and-replace dictionary: merges alternate names into one clean tag (e.g. &ldquo;feet&rdquo; → &ldquo;Foot Fetish&rdquo;).
+                  </p>
+                </div>
                 <div className="grid grid-cols-[1fr_1fr_auto] gap-2">
                   <input
                     type="text"
@@ -1191,11 +1546,19 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                     <button
                       key={k}
                       type="button"
-                      onClick={() => {
-                        const next = { ...taggingProfile.aliases };
-                        delete next[k];
-                        updateProfile({ aliases: next });
-                      }}
+                      onClick={() =>
+                        setPendingConfirm({
+                          title: `Remove alias "${k} → ${v}"?`,
+                          message: `Stop automatically converting "${k}" into "${v}"?`,
+                          confirmLabel: 'Remove Alias',
+                          tone: 'danger',
+                          onConfirm: () => {
+                            const next = { ...taggingProfile.aliases };
+                            delete next[k];
+                            updateProfile({ aliases: next });
+                          },
+                        })
+                      }
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#18181b] border border-[#2e2e36] text-[10px] text-zinc-300 hover:border-red-500/60"
                     >
                       <span className="text-zinc-500">{k}</span>
@@ -1240,8 +1603,15 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                       key={b}
                       type="button"
                       onClick={() =>
-                        updateProfile({
-                          bannedTags: taggingProfile.bannedTags.filter((x) => x !== b),
+                        setPendingConfirm({
+                          title: `Unban filler tag "${b}"?`,
+                          message: `Allow "${b}" to appear in tags again?`,
+                          confirmLabel: 'Remove Ban',
+                          tone: 'danger',
+                          onConfirm: () =>
+                            updateProfile({
+                              bannedTags: taggingProfile.bannedTags.filter((x) => x !== b),
+                            }),
                         })
                       }
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#241212] border border-red-500/30 text-[10px] text-red-200"
@@ -1350,7 +1720,19 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
               <button
                 type="button"
                 disabled={targetStories.length === 0 || needsApiKey}
-                onClick={handleStart}
+                onClick={() => {
+                  if (replaceExisting && targetStories.length > 0) {
+                    setPendingConfirm({
+                      title: 'Overwrite existing tags & info?',
+                      message: `You are about to scan ${targetStories.length} ${targetStories.length === 1 ? 'story' : 'stories'} with "Overwrite existing values" turned ON. Existing values in the checked fields will be replaced.`,
+                      confirmLabel: 'Start Scan',
+                      tone: 'warning',
+                      onConfirm: handleStart,
+                    });
+                  } else {
+                    handleStart();
+                  }
+                }}
                 className="w-full h-11 rounded-xl bg-[#f5b800] text-black font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40 hover:bg-[#facc15]"
               >
                 <Play className="w-4 h-4 fill-current" />
@@ -1361,7 +1743,18 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             <button
               type="button"
               disabled={unifyChanges.length === 0 || unifying}
-              onClick={handleApplyUnify}
+              onClick={() =>
+                setPendingConfirm({
+                  title: `Unify ${unifyChanges.length} ${unifyChanges.length === 1 ? 'story' : 'stories'}?`,
+                  message: dropUnknownOnUnify
+                    ? `This will update tags, genres, intensity, and endings across ${unifyChanges.length} stories AND remove any values not in your Approved Lists.`
+                    : `This will merge aliases, fix casing, and strip banned filler tags across ${unifyChanges.length} stories.`,
+                  confirmLabel: 'Unify Stories',
+                  tone: 'warning',
+                  requireAcknowledge: dropUnknownOnUnify,
+                  onConfirm: handleApplyUnify,
+                })
+              }
               className="w-full h-11 rounded-xl bg-[#f5b800] text-black font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40 hover:bg-[#facc15]"
             >
               {unifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
@@ -1379,6 +1772,21 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        tone={pendingConfirm?.tone ?? 'danger'}
+        requireAcknowledge={pendingConfirm?.requireAcknowledge ?? false}
+        onConfirm={async () => {
+          const action = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          if (action) await action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

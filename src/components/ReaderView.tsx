@@ -226,6 +226,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [coverUploading, setCoverUploading] = useState(false);
   const coverFileInputRef = useRef<HTMLInputElement>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   // Per-chapter rich HTML drafts so multi-chapter stories preserve every chapter's formatting & images
   const [editChapterIdx, setEditChapterIdx] = useState(0);
@@ -1229,7 +1236,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
               )}
               <button
-                onClick={handleApplyCleanText}
+                type="button"
+                onClick={() =>
+                  setPendingAction({
+                    title: 'Apply text cleanup?',
+                    message: `This will edit "${story.title}" and remove ${cleanPreview.removedChars} stray characters. You can use Undo right after.`,
+                    confirmLabel: 'Apply Cleanup',
+                    tone: 'warning',
+                    onConfirm: handleApplyCleanText,
+                  })
+                }
                 disabled={cleanPreview.removedChars === 0 && cleanPreview.fixesApplied.length === 0}
                 className="flex-1 py-3 rounded-xl bg-[#f5b800] text-black text-sm font-bold disabled:opacity-40"
               >
@@ -1269,7 +1285,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   >
                     <span className="text-xs text-sky-300 truncate flex-1 font-mono">{u}</span>
                     <button
-                      onClick={() => handleRemoveUrl(u)}
+                      type="button"
+                      onClick={() =>
+                        setPendingAction({
+                          title: 'Remove source URL?',
+                          message: `Delete this source link from "${story.title}"?\n${u}`,
+                          confirmLabel: 'Remove URL',
+                          tone: 'danger',
+                          onConfirm: () => handleRemoveUrl(u),
+                        })
+                      }
+                      aria-label="Remove source URL"
                       className="p-1.5 text-zinc-500 hover:text-red-400"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1404,7 +1430,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     {editCoverImage && (
                       <button
                         type="button"
-                        onClick={() => setEditCoverImage('')}
+                        onClick={() =>
+                          setPendingAction({
+                            title: 'Remove cover image?',
+                            message: 'Clear the custom cover/avatar image from this story?',
+                            confirmLabel: 'Remove Cover',
+                            tone: 'danger',
+                            onConfirm: () => setEditCoverImage(''),
+                          })
+                        }
                         className="text-[11px] font-semibold text-zinc-400 hover:text-red-400"
                       >
                         Reset to Auto
@@ -1563,7 +1597,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <button
                           key={tag}
                           type="button"
-                          onClick={() => setEditTags((p) => p.filter((x) => x !== tag))}
+                          onClick={() =>
+                            setPendingAction({
+                              title: `Remove tag "${tag}"?`,
+                              message: `Remove "${tag}" from this story?`,
+                              confirmLabel: 'Remove Tag',
+                              tone: 'danger',
+                              onConfirm: () => setEditTags((p) => p.filter((x) => x !== tag)),
+                            })
+                          }
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#221902] border border-[#f5b800]/60 text-[#f5b800] text-xs font-medium"
                         >
                           {tag} <X className="w-3 h-3" />
@@ -1589,7 +1631,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           <button
                             key={opt.id}
                             type="button"
-                            onClick={() => setEditEnding(active ? null : opt.id)}
+                            onClick={() => {
+                              if (active) {
+                                setPendingAction({
+                                  title: `Clear ending "${opt.label}"?`,
+                                  message: `Remove the ending type "${opt.label}" from this story?`,
+                                  confirmLabel: 'Clear Ending',
+                                  tone: 'warning',
+                                  onConfirm: () => setEditEnding(null),
+                                });
+                              } else {
+                                setEditEnding(opt.id);
+                              }
+                            }}
                             className={`px-3 py-1.5 rounded-full border text-xs font-medium ${
                               active
                                 ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
@@ -1614,7 +1668,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           <button
                             key={lvl}
                             type="button"
-                            onClick={() => setEditIntensity(active ? null : (lvl as IntensityLevel))}
+                            onClick={() => {
+                              if (active) {
+                                setPendingAction({
+                                  title: `Clear intensity "${lvl}"?`,
+                                  message: `Remove the intensity level "${lvl}" from this story?`,
+                                  confirmLabel: 'Clear Intensity',
+                                  tone: 'warning',
+                                  onConfirm: () => setEditIntensity(null),
+                                });
+                              } else {
+                                setEditIntensity(lvl as IntensityLevel);
+                              }
+                            }}
                             className={`px-3.5 py-1.5 rounded-full border text-xs font-medium ${
                               active
                                 ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
@@ -1641,7 +1707,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         <button
                           key={g}
                           type="button"
-                          onClick={() => setEditGenres((p) => toggleArr(p, g))}
+                          onClick={() => {
+                            if (active) {
+                              setPendingAction({
+                                title: `Remove genre "${g}"?`,
+                                message: `Remove "${g}" from this story?`,
+                                confirmLabel: 'Remove Genre',
+                                tone: 'danger',
+                                onConfirm: () => setEditGenres((p) => p.filter((x) => x !== g)),
+                              });
+                            } else {
+                              setEditGenres((p) => [...p, g]);
+                            }
+                          }}
                           className={`px-3 py-1.5 rounded-full border text-xs font-medium ${
                             active
                               ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
@@ -1724,8 +1802,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              setEditMetaRows((rows) => rows.filter((_, i) => i !== idx))
+                              setPendingAction({
+                                title: 'Delete metadata field?',
+                                message: `Remove "${row.key || 'this field'}"${row.value ? ` (${row.value})` : ''} from this story?`,
+                                confirmLabel: 'Remove Field',
+                                tone: 'danger',
+                                onConfirm: () =>
+                                  setEditMetaRows((rows) => rows.filter((_, i) => i !== idx)),
+                              })
                             }
+                            aria-label="Remove metadata field"
                             className="p-2 text-zinc-500 hover:text-red-400"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1973,6 +2059,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           setPendingDeleteBookmark(null);
         }}
         onCancel={() => setPendingDeleteBookmark(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={pendingAction?.title ?? ''}
+        message={pendingAction?.message ?? ''}
+        confirmLabel={pendingAction?.confirmLabel ?? 'Confirm'}
+        tone={pendingAction?.tone ?? 'danger'}
+        onConfirm={async () => {
+          const action = pendingAction?.onConfirm;
+          setPendingAction(null);
+          if (action) await action();
+        }}
+        onCancel={() => setPendingAction(null)}
       />
 
       {/* Fullscreen Inline Image Lightbox */}

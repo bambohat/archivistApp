@@ -27,6 +27,7 @@ import {
   endingDisplayLabel,
   endingValueToId,
 } from '../utils/tagTaxonomy';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface FiltersDrawerProps {
   open: boolean;
@@ -60,6 +61,13 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
   const [customGenre, setCustomGenre] = useState('');
   const [showAllGenres, setShowAllGenres] = useState(false);
   const [extraGenres, setExtraGenres] = useState<string[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    onConfirm: () => void;
+  } | null>(null);
 
   if (!open) return null;
 
@@ -148,12 +156,20 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
           <h2 className="text-lg font-bold text-white">Filters</h2>
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() =>
-                onChange({
-                  ...DEFAULT_FILTER_STATE,
-                  query: filters.query,
-                  folderId: filters.folderId,
-                  favoritesOnly: filters.favoritesOnly,
+                setPendingConfirm({
+                  title: 'Reset all filters?',
+                  message: 'Clear all selected reading statuses, tags, genres, intensity, endings, and word count filters?',
+                  confirmLabel: 'Reset Filters',
+                  tone: 'warning',
+                  onConfirm: () =>
+                    onChange({
+                      ...DEFAULT_FILTER_STATE,
+                      query: filters.query,
+                      folderId: filters.folderId,
+                      favoritesOnly: filters.favoritesOnly,
+                    }),
                 })
               }
               className="text-xs font-medium text-zinc-400 hover:text-[#f5b800] transition-colors px-2 py-1"
@@ -272,10 +288,18 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
                 {filters.includeTags.map((tag) => (
                   <button
                     key={tag}
+                    type="button"
                     onClick={() =>
-                      onChange({
-                        ...filters,
-                        includeTags: filters.includeTags.filter((x) => x !== tag),
+                      setPendingConfirm({
+                        title: `Remove filter "${tag}"?`,
+                        message: `Remove "${tag}" from Include Tags?`,
+                        confirmLabel: 'Remove',
+                        tone: 'danger',
+                        onConfirm: () =>
+                          onChange({
+                            ...filters,
+                            includeTags: filters.includeTags.filter((x) => x !== tag),
+                          }),
                       })
                     }
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#221902] border border-[#f5b800]/60 text-[#f5b800] text-xs"
@@ -314,10 +338,18 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
                 {filters.excludeTags.map((tag) => (
                   <button
                     key={tag}
+                    type="button"
                     onClick={() =>
-                      onChange({
-                        ...filters,
-                        excludeTags: filters.excludeTags.filter((x) => x !== tag),
+                      setPendingConfirm({
+                        title: `Remove excluded tag "${tag}"?`,
+                        message: `Stop excluding "${tag}" from your library?`,
+                        confirmLabel: 'Remove',
+                        tone: 'danger',
+                        onConfirm: () =>
+                          onChange({
+                            ...filters,
+                            excludeTags: filters.excludeTags.filter((x) => x !== tag),
+                          }),
                       })
                     }
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-950/60 border border-red-500/50 text-red-200 text-xs"
@@ -614,6 +646,20 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
           </section>
         </div>
       </aside>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        tone={pendingConfirm?.tone ?? 'danger'}
+        onConfirm={() => {
+          const action = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          if (action) action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

@@ -1267,6 +1267,42 @@ app.post('/api/ai/autotag', async (req, res) => {
   const canonicalLowerMap = new Map<string, string>();
   for (const c of canonicalTags) canonicalLowerMap.set(c.toLowerCase(), c);
 
+  const readDefMap = (raw: unknown, maxEntries = 200): Map<string, string> => {
+    const out = new Map<string, string>();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    let count = 0;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (count >= maxEntries) break;
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const ck = String(k || '').trim().slice(0, 80);
+      const cv = String(v || '').trim().slice(0, 280);
+      if (ck && cv) {
+        out.set(ck.toLowerCase(), cv);
+        count++;
+      }
+    }
+    return out;
+  };
+
+  const endingDefMap = readDefMap(prof.endingDefinitions, 60);
+  const intensityDefMap = readDefMap(prof.intensityDefinitions, 30);
+  const genreDefMap = readDefMap(prof.genreDefinitions, 80);
+  const tagDefMap = readDefMap(prof.tagDefinitions, 220);
+
+  const formatDefinedList = (items: string[], defs: Map<string, string>): string => {
+    const lines: string[] = [];
+    for (const item of items) {
+      const def = defs.get(item.toLowerCase());
+      if (def) lines.push(`  - "${item}": ${def}`);
+    }
+    return lines.join('\n');
+  };
+
+  const tagDefsBlock = formatDefinedList(canonicalTags, tagDefMap);
+  const genreDefsBlock = formatDefinedList(canonicalGenres, genreDefMap);
+  const intensityDefsBlock = formatDefinedList(canonicalIntensities, intensityDefMap);
+  const endingDefsBlock = formatDefinedList(canonicalEndings, endingDefMap);
+
   const vocabRule =
     canonicalTags.length > 0
       ? strictMode
@@ -1305,11 +1341,12 @@ app.post('/api/ai/autotag', async (req, res) => {
       temperature,
       systemPrompt: `You are a deterministic, precise archivist cataloging a private adult fiction and erotica library.
 Be completely consistent across every story — NO random or filler tags, NO passing one-line mentions.
+Always follow the USER'S EXACT DEFINITIONS below for what each label means in this archive.
 
 RULES FOR "tags" (return ${minTags} to ${maxTags} tags if wantTags is true):
 - Tag ONLY the central, unmistakable erotica tropes, kinks, fetishes, power dynamics, pairing, and roles genuinely central to the excerpts.
 - Do NOT guess or hallucinate kinks not shown in the text.
-- ${vocabRule}
+- ${vocabRule}${tagDefsBlock ? `\n- EXACT TAG MEANINGS (follow strictly):\n${tagDefsBlock}` : ''}
 - BANNED TAGS (never output): ${Array.from(bannedTags).slice(0, 40).join(', ')}.
 
 RULES FOR "preview" (if wantPreview is true):
@@ -1320,13 +1357,13 @@ RULES FOR "preview" (if wantPreview is true):
 - Match the language of the story (English, Arabic, or Chinese).
 
 RULES FOR "genres" (if wantGenres is true):
-- ${genresRule}
+- ${genresRule}${genreDefsBlock ? `\n- EXACT GENRE MEANINGS (follow strictly):\n${genreDefsBlock}` : ''}
 
 RULES FOR "intensity" (if wantIntensity is true):
-- ${intensityRule}
+- ${intensityRule}${intensityDefsBlock ? `\n- EXACT INTENSITY MEANINGS (follow strictly):\n${intensityDefsBlock}` : ''}
 
 RULES FOR "endingType" (if wantEnding is true, read the [ENDING] excerpt carefully):
-- ${endingRule}
+- ${endingRule}${endingDefsBlock ? `\n- EXACT ENDING MEANINGS (follow strictly — do NOT guess randomly or default to "Open" unless it truly matches):\n${endingDefsBlock}` : ''}
 
 ${customPrompt ? `USER MASTER INSTRUCTIONS (HIGHEST PRIORITY):\n${customPrompt}\n` : ''}
 Return ONLY strict valid JSON:

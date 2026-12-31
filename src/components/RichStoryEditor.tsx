@@ -39,6 +39,7 @@ import {
   isSafeLinkHref,
   sanitizeRichHtml,
 } from '../utils/richText';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface RichStoryEditorProps {
   initialHtml: string;
@@ -107,6 +108,7 @@ export const RichStoryEditor: React.FC<RichStoryEditorProps> = ({
     align: ImageAlign;
     caption: string;
   } | null>(null);
+  const [confirmRemoveImage, setConfirmRemoveImage] = useState(false);
 
   // Sync editor DOM when initialHtml changes externally (e.g., switching chapter or Clean Text)
   const lastAppliedRef = useRef<string>(initialHtml);
@@ -817,7 +819,7 @@ export const RichStoryEditor: React.FC<RichStoryEditorProps> = ({
 
           <button
             type="button"
-            onClick={removeSelectedFigure}
+            onClick={() => setConfirmRemoveImage(true)}
             className="p-1.5 rounded-md bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-900/70"
             title="Remove image"
           >
@@ -863,6 +865,19 @@ export const RichStoryEditor: React.FC<RichStoryEditorProps> = ({
       <p className="text-[11px] text-zinc-500">
         Tip: Tap any inline image inside the editor to resize, align, add a caption, set it as the story cover, or delete it.
       </p>
+
+      <ConfirmDialog
+        open={confirmRemoveImage}
+        title="Remove inline image?"
+        message="Remove this image from the story text? You can still cancel editing before saving."
+        confirmLabel="Remove Image"
+        tone="danger"
+        onConfirm={() => {
+          setConfirmRemoveImage(false);
+          removeSelectedFigure();
+        }}
+        onCancel={() => setConfirmRemoveImage(false)}
+      />
     </div>
   );
 };

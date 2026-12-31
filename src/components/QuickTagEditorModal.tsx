@@ -21,6 +21,7 @@ import {
   resolveCanonicalFromList,
   resolveCanonicalTag,
 } from '../utils/tagTaxonomy';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface QuickTagEditorModalProps {
   story: Story | null;
@@ -83,6 +84,13 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
   const [aiWantEnding, setAiWantEnding] = useState(true);
   const [aiBusy, setAiBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     if (!story) return;
@@ -112,14 +120,32 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
 
   const toggleTag = (tag: string) => {
     const low = tag.toLowerCase();
-    if (lowerTagSet.has(low)) setTags((prev) => prev.filter((t) => t.toLowerCase() !== low));
-    else setTags((prev) => [...prev, tag]);
+    if (lowerTagSet.has(low)) {
+      setPendingConfirm({
+        title: `Remove tag "${tag}"?`,
+        message: `Remove "${tag}" from this story?`,
+        confirmLabel: 'Remove Tag',
+        tone: 'danger',
+        onConfirm: () => setTags((prev) => prev.filter((t) => t.toLowerCase() !== low)),
+      });
+    } else {
+      setTags((prev) => [...prev, tag]);
+    }
   };
 
   const toggleGenre = (genre: string) => {
     const low = genre.toLowerCase();
-    if (lowerGenreSet.has(low)) setGenres((prev) => prev.filter((g) => g.toLowerCase() !== low));
-    else setGenres((prev) => [...prev, genre]);
+    if (lowerGenreSet.has(low)) {
+      setPendingConfirm({
+        title: `Remove genre "${genre}"?`,
+        message: `Remove "${genre}" from this story?`,
+        confirmLabel: 'Remove Genre',
+        tone: 'danger',
+        onConfirm: () => setGenres((prev) => prev.filter((g) => g.toLowerCase() !== low)),
+      });
+    } else {
+      setGenres((prev) => [...prev, genre]);
+    }
   };
 
   const handleAddManualTag = () => {
@@ -381,7 +407,20 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
             <button
               type="button"
               disabled={aiBusy || needsApiKey}
-              onClick={handleAIRetag}
+              onClick={() => {
+                if (replaceOnAI && (tags.length > 0 || preview.trim() || genres.length > 0 || intensity || endingType)) {
+                  setPendingConfirm({
+                    title: 'Overwrite current classification?',
+                    message:
+                      'AI Re-classify has "Overwrite" checked, so it will replace your current values for the checked fields on this story.',
+                    confirmLabel: 'Run AI',
+                    tone: 'warning',
+                    onConfirm: handleAIRetag,
+                  });
+                } else {
+                  handleAIRetag();
+                }
+              }}
               className="w-full h-9 rounded-lg bg-[#221902] border border-[#f5b800]/60 text-[#f5b800] text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#2f2203] disabled:opacity-40"
             >
               {aiBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
@@ -428,7 +467,19 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
                     <button
                       key={label}
                       type="button"
-                      onClick={() => setEndingType(active ? null : idVal)}
+                      onClick={() => {
+                        if (active) {
+                          setPendingConfirm({
+                            title: `Clear ending "${label}"?`,
+                            message: `Remove the ending type "${label}" from this story?`,
+                            confirmLabel: 'Clear Ending',
+                            tone: 'warning',
+                            onConfirm: () => setEndingType(null),
+                          });
+                        } else {
+                          setEndingType(idVal);
+                        }
+                      }}
                       className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors ${
                         active
                           ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-bold'
@@ -453,7 +504,19 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
                     <button
                       key={lv}
                       type="button"
-                      onClick={() => setIntensity(active ? null : lv)}
+                      onClick={() => {
+                        if (active) {
+                          setPendingConfirm({
+                            title: `Clear intensity "${lv}"?`,
+                            message: `Remove the intensity level "${lv}" from this story?`,
+                            confirmLabel: 'Clear Intensity',
+                            tone: 'warning',
+                            onConfirm: () => setIntensity(null),
+                          });
+                        } else {
+                          setIntensity(lv);
+                        }
+                      }}
                       className={`px-3 py-1 rounded-full border text-[11px] font-medium transition-colors ${
                         active
                           ? 'bg-[#221902] border-[#f5b800] text-[#facc15] font-bold'
@@ -525,7 +588,15 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
               {tags.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setTags([])}
+                  onClick={() =>
+                    setPendingConfirm({
+                      title: 'Clear all tags?',
+                      message: `Remove all ${tags.length} assigned tags from "${story.title}"?`,
+                      confirmLabel: 'Clear All',
+                      tone: 'danger',
+                      onConfirm: () => setTags([]),
+                    })
+                  }
                   className="text-[11px] text-zinc-500 hover:text-red-300"
                 >
                   Clear all
@@ -711,6 +782,20 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        tone={pendingConfirm?.tone ?? 'danger'}
+        onConfirm={async () => {
+          const action = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          if (action) await action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

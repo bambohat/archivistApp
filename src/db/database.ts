@@ -1822,6 +1822,58 @@ export function loadTaggingProfile(fallback: TaggingProfile): TaggingProfile {
       canonicalEndings: Array.isArray(parsed.canonicalEndings) && parsed.canonicalEndings.length > 0
         ? parsed.canonicalEndings.map((t) => String(t).trim()).filter(Boolean)
         : fallback.canonicalEndings,
+      endingDefinitions:
+        parsed.endingDefinitions && typeof parsed.endingDefinitions === 'object' && !Array.isArray(parsed.endingDefinitions)
+          ? Object.fromEntries(
+              Object.entries(parsed.endingDefinitions).filter(
+                ([k, v]) =>
+                  k !== '__proto__' &&
+                  k !== 'constructor' &&
+                  k !== 'prototype' &&
+                  typeof v === 'string' &&
+                  v.trim().length > 0
+              ).map(([k, v]) => [k.trim(), String(v).trim().slice(0, 280)])
+            )
+          : fallback.endingDefinitions,
+      intensityDefinitions:
+        parsed.intensityDefinitions && typeof parsed.intensityDefinitions === 'object' && !Array.isArray(parsed.intensityDefinitions)
+          ? Object.fromEntries(
+              Object.entries(parsed.intensityDefinitions).filter(
+                ([k, v]) =>
+                  k !== '__proto__' &&
+                  k !== 'constructor' &&
+                  k !== 'prototype' &&
+                  typeof v === 'string' &&
+                  v.trim().length > 0
+              ).map(([k, v]) => [k.trim(), String(v).trim().slice(0, 280)])
+            )
+          : fallback.intensityDefinitions,
+      genreDefinitions:
+        parsed.genreDefinitions && typeof parsed.genreDefinitions === 'object' && !Array.isArray(parsed.genreDefinitions)
+          ? Object.fromEntries(
+              Object.entries(parsed.genreDefinitions).filter(
+                ([k, v]) =>
+                  k !== '__proto__' &&
+                  k !== 'constructor' &&
+                  k !== 'prototype' &&
+                  typeof v === 'string' &&
+                  v.trim().length > 0
+              ).map(([k, v]) => [k.trim(), String(v).trim().slice(0, 280)])
+            )
+          : fallback.genreDefinitions,
+      tagDefinitions:
+        parsed.tagDefinitions && typeof parsed.tagDefinitions === 'object' && !Array.isArray(parsed.tagDefinitions)
+          ? Object.fromEntries(
+              Object.entries(parsed.tagDefinitions).filter(
+                ([k, v]) =>
+                  k !== '__proto__' &&
+                  k !== 'constructor' &&
+                  k !== 'prototype' &&
+                  typeof v === 'string' &&
+                  v.trim().length > 0
+              ).map(([k, v]) => [k.trim(), String(v).trim().slice(0, 280)])
+            )
+          : fallback.tagDefinitions,
       aliases: parsed.aliases && typeof parsed.aliases === 'object' && !Array.isArray(parsed.aliases)
         ? Object.fromEntries(
             Object.entries(parsed.aliases).filter(

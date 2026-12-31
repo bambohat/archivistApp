@@ -22,6 +22,7 @@ import {
   Grid2x2,
   AlignLeft,
 } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
 import type {
   AIProviderType,
   AISettings,
@@ -92,6 +93,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [benchmark, setBenchmark] = useState<BenchmarkReport | null>(null);
   const [benching, setBenching] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'warning';
+    requireAcknowledge?: boolean;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -163,13 +172,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleRestoreFile = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
-    try {
-      const text = await file.text();
-      await onRestoreBackupJson(text);
-    } catch {
-      onNotify('Invalid backup JSON file.', 'error');
-    }
+    const text = await file.text();
     if (restoreInputRef.current) restoreInputRef.current.value = '';
+    setPendingConfirm({
+      title: 'Restore from backup file?',
+      message: `Restore stories and folders from "${file.name}"? Matching items may be replaced.`,
+      confirmLabel: 'Restore Backup',
+      tone: 'warning',
+      requireAcknowledge: true,
+      onConfirm: async () => {
+        try {
+          await onRestoreBackupJson(text);
+        } catch {
+          onNotify('Invalid backup JSON file.', 'error');
+        }
+      },
+    });
   };
 
   return (
@@ -353,7 +371,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {!isDefault && (
                       <button
                         type="button"
-                        onClick={() => handleRemoveCustomModel(model)}
+                        onClick={() =>
+                          setPendingConfirm({
+                            title: `Remove custom model?`,
+                            message: `Remove "${model}" from your saved models list?`,
+                            confirmLabel: 'Remove Model',
+                            tone: 'danger',
+                            onConfirm: () => handleRemoveCustomModel(model),
+                          })
+                        }
                         aria-label={`Remove ${model}`}
                         className="p-1 text-zinc-400 hover:text-red-400"
                       >
@@ -612,14 +638,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
-              onClick={async () => {
-                setRebuilding(true);
-                try {
-                  await onRebuildIndexes();
-                } finally {
-                  setRebuilding(false);
-                }
-              }}
+              onClick={() =>
+                setPendingConfirm({
+                  title: 'Rebuild search indexes?',
+                  message: 'This will regenerate full-text and semantic search indexes for your entire archive.',
+                  confirmLabel: 'Rebuild Indexes',
+                  tone: 'warning',
+                  onConfirm: async () => {
+                    setRebuilding(true);
+                    try {
+                      await onRebuildIndexes();
+                    } finally {
+                      setRebuilding(false);
+                    }
+                  },
+                })
+              }
               disabled={rebuilding}
               className="h-11 rounded-xl bg-[#141416] border border-[#2c2c31] text-xs font-semibold text-zinc-200 hover:border-[#f5b800]/60 flex items-center justify-center gap-1.5"
             >
@@ -708,6 +742,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+        tone={pendingConfirm?.tone ?? 'danger'}
+        requireAcknowledge={pendingConfirm?.requireAcknowledge ?? false}
+        onConfirm={async () => {
+          const action = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          if (action) await action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

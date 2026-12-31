@@ -379,11 +379,115 @@ export function endingValueToId(raw: string | null | undefined): string | null {
   return ENDING_ID_BY_LABEL[trimmed.toLowerCase()] || trimmed;
 }
 
+export const DEFAULT_ENDING_DEFINITIONS: Record<string, string> = {
+  Permanent: 'Main character stays permanently transformed, captive, locked, owned, shrunk, or stuck in the new state with no reversal or escape.',
+  Free: 'Main character escapes, is released, breaks free, regains autonomy, or returns to normal life by the end.',
+  HEA: 'Happily Ever After — warm, positive, consensual romantic or mutually satisfying ending where the leads end up genuinely happy together.',
+  'Bad End': 'Unhappy, tragic, defeated, betrayed, ruined, or bleak outcome for the protagonist (without death).',
+  Death: 'A main character dies or is killed in the ending.',
+  Open: 'Truly ambiguous, unresolved, or cliffhanger ending where the final outcome is undecided. Do NOT pick Open just because the ending is quiet or short.',
+};
+
+export const DEFAULT_INTENSITY_DEFINITIONS: Record<string, string> = {
+  Mild: 'Light teasing, romantic tension, subtle fetish cues, fade-to-black, or minimal explicit detail.',
+  Medium: 'Clearly sexual or kinky with moderate explicit detail, teasing, or power play, without extreme acts or heavy darkness.',
+  Intense: 'Highly explicit, hardcore, deeply consuming fetish/kink focus, heavy bondage/humiliation/roughness, or strong emotional/dark weight.',
+};
+
+export const DEFAULT_GENRE_DEFINITIONS: Record<string, string> = {
+  Contemporary: 'Modern everyday realistic setting with no magic or sci-fi elements.',
+  Workplace: 'Set mainly at a job, office, company, shop, or professional environment.',
+  College: 'Set on a university/college campus, dorms, or featuring college students.',
+  Fantasy: 'Secondary world, medieval/mythic setting, elves, monsters, or fantasy adventure.',
+  'Sci-Fi': 'Futuristic technology, space, AI, robots, cybernetics, or speculative science.',
+  Supernatural: 'Ghosts, vampires, demons, spirits, curses, or paranormal beings in any era.',
+  Magic: 'Spells, potions, witches, artifacts, or magical transformation driving the plot.',
+  Historical: 'Set in a distinct past era before modern times.',
+  Urban: 'City life, nightlife, apartments, clubs, or street-level modern atmosphere.',
+  'Slice of Life': 'Low-stakes, everyday routine, character-focused moments without high drama.',
+  Drama: 'Emotionally heavy conflicts, relationships, tension, or moral stakes.',
+  Comedy: 'Humorous, playful, absurd, or lighthearted tone meant to amuse.',
+  Mystery: 'Secrets, investigation, uncovering truth, or puzzling events.',
+  Thriller: 'Suspense, danger, chase, blackmail, or high-tension stakes.',
+  Dark: 'Bleak, sinister, morally grey, cruel, or psychologically heavy themes.',
+  Interactive: 'Branching choose-your-own-adventure, second-person paths, or game-style story.',
+};
+
+export const DEFAULT_TAG_DEFINITIONS: Record<string, string> = {
+  HEA: 'Happily Ever After — warm, positive, mutually happy ending between leads.',
+  'Bad Ending': 'Bleak, tragic, defeated, or permanent-loss ending for the protagonist.',
+  Permanent: 'A transformation, captivity, shrinkage, or status change that is permanent with no reversal.',
+  Femdom: 'Woman holds clear sexual or psychological dominance and control over a submissive partner.',
+  'Soft Femdom': 'Gentle, affectionate, playful, or caring female dominance rather than harsh cruelty.',
+  'Gentle Dom': 'Supportive, warm, reassuring dominant partner using praise or tender control.',
+  Maledom: 'Man holds clear sexual or psychological dominance and control over a submissive partner.',
+  'Foot Fetish': 'Feet are a central erotic focus of the story, not a passing mention.',
+  'Foot Worship': 'Active kissing, licking, massaging, smelling, or serving someone’s feet as devotion.',
+  Trampling: 'Standing, stepping, or walking on a submissive partner’s body.',
+  Facesitting: 'Sitting on a partner’s face for worship, control, or smothering.',
+  Smothering: 'Restricted breathing or deliberate pressure over a partner’s face/nose/mouth.',
+  Netorare: 'NTR — a partner cheats, is seduced, or is stolen away while causing betrayal or anguish.',
+  Cuckold: 'A partner knowingly watches, hears, or knows their spouse/partner is with someone else.',
+  Sharing: 'Consensual sharing of a partner with others without betrayal.',
+  Cheating: 'Infidelity behind a partner’s back (not consensual sharing).',
+  ABDL: 'Adult Baby / Diaper Lover themes explicitly central to the story.',
+  'Age Play': 'Consensual adult roleplay involving younger/caretaker dynamics.',
+  Regression: 'Mentally or physically becoming younger, helpless, or childlike in a fictional trope.',
+  'Forced Fem': 'Involuntary or pressured feminization, lingerie, or crossdressing.',
+  Sissification: 'Feminization paired with humiliation, teasing, or submissive training.',
+  Crossdressing: 'Voluntary wearing of clothes associated with another gender.',
+  'Body Swap': 'Two characters exchange bodies.',
+  'Gender Bender': 'A character’s physical sex or gender changes (TG/TFTG).',
+  Transformation: 'Major physical change (size, species, age, body, or inanimate).',
+  Giantess: 'A woman grows huge or a man shrinks tiny; extreme size difference.',
+  Denial: 'Deliberately withholding orgasm or preventing climax.',
+  Edging: 'Repeatedly bringing someone to the brink of orgasm without letting them finish.',
+  'Orgasm Control': 'One partner dictates when, how, or if the other may climax.',
+  Chastity: 'Physical chastity device/cage or strict locked abstinence.',
+  Humiliation: 'Deliberate embarrassment, mocking, or teasing designed to lower pride.',
+  Degradation: 'Harsh verbal belittling, objectification, or treating a partner as beneath them.',
+  'Praise Kink': 'Strong erotic focus on compliments, approval, and being called a good boy/girl.',
+  Blackmail: 'Coercion using secrets, leverage, or threats to force compliance.',
+  Hypnosis: 'Trance, suggestion, or hypnotic conditioning used to control behavior.',
+  'Mind Control': 'Supernatural, sci-fi, or magical overriding of a character’s free will.',
+  'Slow Burn': 'Gradual buildup of tension and desire over a long stretch before explicit payoff.',
+  Public: 'Sexual or fetish acts done in public or semi-public places with risk of being seen.',
+  Exhibitionism: 'Arousal from deliberately exposing oneself or being watched.',
+  Voyeurism: 'Arousal from secretly watching others without being noticed.',
+  'Age Gap': 'Significant adult age difference central to the dynamic.',
+  Dark: 'Cruel, bleak, oppressive, or psychologically intense themes.',
+};
+
+export function sanitizeDefinitionMap(
+  raw: unknown,
+  maxEntries = 200,
+  maxLen = 280
+): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= maxEntries) break;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const ck = String(k || '').trim().slice(0, 80);
+    const cv = String(v || '').trim().slice(0, maxLen);
+    if (ck && cv) {
+      out[ck] = cv;
+      count++;
+    }
+  }
+  return out;
+}
+
 export const DEFAULT_TAGGING_PROFILE: TaggingProfile = {
   canonicalTags: DEFAULT_CANONICAL_TAGS,
   canonicalGenres: DEFAULT_CANONICAL_GENRES,
   canonicalIntensities: DEFAULT_CANONICAL_INTENSITIES,
   canonicalEndings: DEFAULT_CANONICAL_ENDINGS,
+  endingDefinitions: DEFAULT_ENDING_DEFINITIONS,
+  intensityDefinitions: DEFAULT_INTENSITY_DEFINITIONS,
+  genreDefinitions: DEFAULT_GENRE_DEFINITIONS,
+  tagDefinitions: DEFAULT_TAG_DEFINITIONS,
   aliases: DEFAULT_TAG_ALIASES,
   bannedTags: DEFAULT_BANNED_TAGS,
   strictMode: true,

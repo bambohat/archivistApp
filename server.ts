@@ -527,6 +527,7 @@ async function callConfiguredProvider(params: {
   timeoutMs?: number;
   externalSignal?: AbortSignal;
   jsonMode?: boolean;
+  temperature?: number;
 }): Promise<string> {
   const {
     provider,
@@ -539,6 +540,7 @@ async function callConfiguredProvider(params: {
     timeoutMs = 75000,
     externalSignal,
     jsonMode = false,
+    temperature = 0.3,
   } = params;
 
   // Google Gemini (supports user key OR server GEMINI_API_KEY env var when chosen with blank key)
@@ -550,7 +552,10 @@ async function callConfiguredProvider(params: {
       ai.models.generateContent({
         model: model || 'gemini-2.5-flash',
         contents: `${systemPrompt}\n\n${userPrompt}`,
-        config: jsonMode ? { responseMimeType: 'application/json' } : undefined,
+        config: {
+          temperature,
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+        },
       }),
       new Promise<never>((_, reject) => {
         const timer = setTimeout(
@@ -592,6 +597,7 @@ async function callConfiguredProvider(params: {
         body: JSON.stringify({
           model: model || 'claude-3-5-sonnet-20241022',
           max_tokens: maxTokens,
+          temperature,
           system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
         }),
@@ -634,7 +640,7 @@ async function callConfiguredProvider(params: {
       headers,
       body: JSON.stringify({
         model: (model || 'gpt-4o-mini').trim(),
-        temperature: 0.3,
+        temperature,
         max_tokens: maxTokens,
         stream: false,
         messages: [
@@ -1140,6 +1146,577 @@ Return ONLY strict valid JSON:
     if (res.headersSent) return;
     return res.status(400).json({
       error: err instanceof Error ? err.message : 'AI reranking failed.',
+    });
+  }
+});
+
+// Helper: finish a preview cleanly on a complete sentence (never cut off mid-thought with "...")
+function serverCleanCompletePreview(raw: string, maxChars = 160): string {
+  let s = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^["']|["']$/g, '')
+    .trim();
+  if (!s) return '';
+
+  // Remove broken trailing connectors or ellipses produced by chatty models
+  s = s
+    .replace(/\s*(?:[—–\-]+\s*and|,\s*and|\band|\bbut|\bwhile|\bwith|\bto|\bof|\bthe|\ba)?\s*(?:\.\.\.|…)+\s*$/i, '')
+    .trim();
+
+  if (s.length <= maxChars) {
+    if (!/[.!?؟。！]$/.test(s)) s += '.';
+    return s;
+  }
+
+  const slice = s.slice(0, maxChars);
+  const lastEnd = Math.max(
+    slice.lastIndexOf('. '),
+    slice.lastIndexOf('! '),
+    slice.lastIndexOf('? '),
+    slice.lastIndexOf('。'),
+    slice.lastIndexOf('؟ ')
+  );
+  if (lastEnd >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, lastEnd + 1).trim();
+  }
+  const lastPause = Math.max(slice.lastIndexOf('; '), slice.lastIndexOf(', '), slice.lastIndexOf(' '));
+  let trimmed = (lastPause > 40 ? slice.slice(0, lastPause) : slice).replace(/[\s,;:—–\-]+$/, '').trim();
+  if (!/[.!?؟。！]$/.test(trimmed)) trimmed += '.';
+  return trimmed;
+}
+
+// Explicit user-action deterministic AI Auto-Tagger (Tags + Short Preview + Genres + Intensity + Ending Type in ONE call)
+app.post('/api/ai/autotag', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    title = '',
+    author = '',
+    opening = '',
+    middle = '',
+    later = '',
+    ending = '',
+    existingTags = [],
+    wantTags = true,
+    wantPreview = true,
+    wantGenres = true,
+    wantIntensity = true,
+    wantEnding = true,
+    taggingProfile = null,
+  } = req.body || {};
+
+  const sampleParts: string[] = [];
+  if (opening) sampleParts.push(`[OPENING]\n${String(opening).slice(0, 2400)}`);
+  if (middle) sampleParts.push(`[MIDDLE]\n${String(middle).slice(0, 1800)}`);
+  if (later) sampleParts.push(`[LATER SCENE]\n${String(later).slice(0, 1500)}`);
+  if (ending && wantEnding) sampleParts.push(`[ENDING — USE ONLY TO DETERMINE endingType, NEVER SPOIL THIS IN preview]\n${String(ending).slice(0, 1800)}`);
+  const combinedSample = sampleParts.join('\n\n').trim();
+
+  if (!combinedSample) {
+    return res.status(400).json({ error: 'Story text sample is required.' });
+  }
+
+  const prof = taggingProfile && typeof taggingProfile === 'object' ? (taggingProfile as Record<string, unknown>) : {};
+  const strictMode = typeof prof.strictMode === 'boolean' ? prof.strictMode : false;
+  const strictGenres = typeof prof.strictGenres === 'boolean' ? prof.strictGenres : true;
+  const strictIntensity = typeof prof.strictIntensity === 'boolean' ? prof.strictIntensity : true;
+  const strictEnding = typeof prof.strictEnding === 'boolean' ? prof.strictEnding : true;
+  const minTags = Math.max(1, Math.min(10, Number(prof.minTags) || 4));
+  const maxTags = Math.max(minTags, Math.min(12, Number(prof.maxTags) || 7));
+  const maxGenres = Math.max(1, Math.min(5, Number(prof.maxGenres) || 2));
+  const previewMaxChars = Math.max(85, Math.min(220, Number(prof.previewMaxChars) || 145));
+  const temperature =
+    typeof prof.temperature === 'number' && Number.isFinite(prof.temperature)
+      ? Math.max(0, Math.min(1, prof.temperature))
+      : 0;
+  const cleanList = (arr: unknown, limit = 220): string[] =>
+    Array.isArray(arr)
+      ? arr.map((t) => String(t || '').trim()).filter((t) => t.length >= 2 && t.length <= 40).slice(0, limit)
+      : [];
+
+  const canonicalTags = cleanList(prof.canonicalTags, 220);
+  const canonicalGenres = cleanList(prof.canonicalGenres, 80);
+  const canonicalIntensities = cleanList(prof.canonicalIntensities, 20);
+  const canonicalEndings = cleanList(prof.canonicalEndings, 25);
+
+  const customPrompt = String(prof.customPrompt || '').trim().slice(0, 1800);
+  const previewStylePrompt = String(prof.previewStylePrompt || '').trim().slice(0, 600);
+  const rawAliases =
+    prof.aliases && typeof prof.aliases === 'object' && !Array.isArray(prof.aliases)
+      ? (prof.aliases as Record<string, unknown>)
+      : {};
+  const aliasMap = new Map<string, string>();
+  for (const [k, v] of Object.entries(rawAliases)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const ck = String(k || '').trim().toLowerCase();
+    const cv = String(v || '').trim();
+    if (ck && cv) aliasMap.set(ck, cv);
+  }
+  const defaultBanned = [
+    'erotica', 'story', 'stories', 'adult', 'fiction', 'nsfw', 'mature',
+    'good', 'interesting', 'short', 'long', 'chapter', 'part', 'text',
+    'book', 'novel', 'tale', 'explicit', 'sex', 'sexy', 'hot', 'spicy',
+  ];
+  const bannedTags = new Set(
+    (Array.isArray(prof.bannedTags) ? prof.bannedTags : defaultBanned)
+      .map((t) => String(t || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const canonicalLowerMap = new Map<string, string>();
+  for (const c of canonicalTags) canonicalLowerMap.set(c.toLowerCase(), c);
+
+  const vocabRule =
+    canonicalTags.length > 0
+      ? strictMode
+        ? `Pick tags EXCLUSIVELY from this exact approved list (copy spelling verbatim, do NOT invent new tags):\n${canonicalTags.join(', ')}`
+        : `STRONGLY prefer exact tag names from this approved list (only invent a concise 1-3 word Title Case tag if an unmistakable central trope is missing):\n${canonicalTags.join(', ')}`
+      : 'Keep each tag concise (1-3 words, Title Case), specific to adult fiction tropes, kinks, power dynamics, pairing, and roles.';
+
+  const genresRule =
+    canonicalGenres.length > 0
+      ? strictGenres
+        ? `Pick 1 to ${maxGenres} items for "genres" EXCLUSIVELY from: ${canonicalGenres.join(', ')}`
+        : `Pick 1 to ${maxGenres} concise "genres", strongly preferring: ${canonicalGenres.join(', ')}`
+      : `Pick 1 to ${maxGenres} concise genre/theme labels.`;
+
+  const intensityRule =
+    canonicalIntensities.length > 0
+      ? strictIntensity
+        ? `Pick ONE exact value for "intensity" EXCLUSIVELY from: ${canonicalIntensities.join(', ')}`
+        : `Pick ONE concise value for "intensity", preferring: ${canonicalIntensities.join(', ')}`
+      : `Pick ONE value for "intensity": Mild, Medium, or Intense.`;
+
+  const endingRule =
+    canonicalEndings.length > 0
+      ? strictEnding
+        ? `Pick ONE exact value for "endingType" EXCLUSIVELY from: ${canonicalEndings.join(', ')}`
+        : `Pick ONE concise value for "endingType", preferring: ${canonicalEndings.join(', ')}`
+      : `Pick ONE value for "endingType": Permanent, Free, HEA, Bad End, Death, or Open.`;
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const raw = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature,
+      systemPrompt: `You are a deterministic, precise archivist cataloging a private adult fiction and erotica library.
+Be completely consistent across every story — NO random or filler tags, NO passing one-line mentions.
+
+RULES FOR "tags" (return ${minTags} to ${maxTags} tags if wantTags is true):
+- Tag ONLY the central, unmistakable erotica tropes, kinks, fetishes, power dynamics, pairing, and roles genuinely central to the excerpts.
+- Do NOT guess or hallucinate kinks not shown in the text.
+- ${vocabRule}
+- BANNED TAGS (never output): ${Array.from(bannedTags).slice(0, 40).join(', ')}.
+
+RULES FOR "preview" (if wantPreview is true):
+- ${previewStylePrompt || 'Write ONE short, complete, punchy spoiler-free sentence telling the entire premise: who the leads are, the setting/situation, and the main kink or dynamic.'}
+- Hard length cap: STRICTLY ${previewMaxChars} characters or fewer so it NEVER gets truncated on a mobile card.
+- MUST be a complete finished sentence ending with a period. NEVER use "...", "…", or cliffhanger dashes like "—and...".
+- ZERO ending spoilers: NEVER reveal anything from the [ENDING] excerpt inside "preview".
+- Match the language of the story (English, Arabic, or Chinese).
+
+RULES FOR "genres" (if wantGenres is true):
+- ${genresRule}
+
+RULES FOR "intensity" (if wantIntensity is true):
+- ${intensityRule}
+
+RULES FOR "endingType" (if wantEnding is true, read the [ENDING] excerpt carefully):
+- ${endingRule}
+
+${customPrompt ? `USER MASTER INSTRUCTIONS (HIGHEST PRIORITY):\n${customPrompt}\n` : ''}
+Return ONLY strict valid JSON:
+{"tags":["..."],"preview":"...","genres":["..."],"intensity":"...","endingType":"..."}`,
+      userPrompt: `Title: ${String(title || 'Untitled').slice(0, 160)}
+Author: ${String(author || 'Unknown').slice(0, 100)}
+Existing tags: ${Array.isArray(existingTags) ? existingTags.slice(0, 15).join(', ') : 'None'}
+wantTags: ${Boolean(wantTags)}
+wantPreview: ${Boolean(wantPreview)}
+wantGenres: ${Boolean(wantGenres)}
+wantIntensity: ${Boolean(wantIntensity)}
+wantEnding: ${Boolean(wantEnding)}
+
+${combinedSample}`,
+      maxTokens: 650,
+      timeoutMs: 45000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(raw);
+
+    // Helper for strict/flexible single-value canonical resolution
+    const resolveFromList = (val: unknown, list: string[], strict: boolean): string | null => {
+      const cleaned = String(val || '').trim().replace(/\s+/g, ' ');
+      if (!cleaned) return null;
+      const low = cleaned.toLowerCase();
+      const norm = low.replace(/[-_]/g, ' ').replace(/\s+/g, ' ');
+      for (const item of list) {
+        const il = item.toLowerCase();
+        const inorm = il.replace(/[-_]/g, ' ').replace(/\s+/g, ' ');
+        if (il === low || inorm === norm) return item;
+      }
+      return strict && list.length > 0 ? null : cleaned.slice(0, 32);
+    };
+
+    // Deterministic canonicalization for tags
+    const finalTags: string[] = [];
+    const seen = new Set<string>();
+    const rawTagsList = Array.isArray(parsed.tags) ? parsed.tags : [];
+    for (const item of rawTagsList) {
+      let tag = String(item || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ');
+      if (tag.length < 2 || tag.length > 40) continue;
+      let low = tag.toLowerCase();
+      if (bannedTags.has(low)) continue;
+      if (aliasMap.has(low)) {
+        tag = aliasMap.get(low)!;
+        low = tag.toLowerCase();
+        if (bannedTags.has(low)) continue;
+      }
+      if (canonicalLowerMap.has(low)) {
+        tag = canonicalLowerMap.get(low)!;
+      } else if (strictMode && canonicalTags.length > 0) {
+        const norm = low.replace(/[-_]/g, ' ').replace(/\s+/g, ' ');
+        let matched: string | null = null;
+        for (const c of canonicalTags) {
+          const cl = c.toLowerCase().replace(/[-_]/g, ' ').replace(/\s+/g, ' ');
+          if (cl === norm || cl === `${norm}s` || `${cl}s` === norm) {
+            matched = c;
+            break;
+          }
+        }
+        if (!matched) continue;
+        tag = matched;
+      }
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      finalTags.push(tag);
+      if (finalTags.length >= maxTags) break;
+    }
+
+    const preview = wantPreview
+      ? serverCleanCompletePreview(String(parsed.preview || ''), previewMaxChars + 18)
+      : '';
+
+    const finalGenres: string[] = [];
+    if (wantGenres && Array.isArray(parsed.genres)) {
+      const gSeen = new Set<string>();
+      for (const g of parsed.genres) {
+        const resolved = resolveFromList(g, canonicalGenres, strictGenres);
+        if (!resolved) continue;
+        const gk = resolved.toLowerCase();
+        if (gSeen.has(gk)) continue;
+        gSeen.add(gk);
+        finalGenres.push(resolved);
+        if (finalGenres.length >= maxGenres) break;
+      }
+    }
+
+    const intensity = wantIntensity
+      ? resolveFromList(parsed.intensity, canonicalIntensities, strictIntensity)
+      : null;
+
+    const endingIdByLabel: Record<string, string> = {
+      permanent: 'permanent',
+      free: 'free',
+      hea: 'hea',
+      'bad end': 'bad_end',
+      bad_end: 'bad_end',
+      'bad ending': 'bad_end',
+      death: 'death',
+      open: 'open',
+      'open ending': 'open',
+    };
+    let endingType: string | null = null;
+    if (wantEnding) {
+      const rawEnd = resolveFromList(parsed.endingType, canonicalEndings, strictEnding);
+      if (rawEnd) {
+        endingType = endingIdByLabel[rawEnd.toLowerCase()] || rawEnd;
+      }
+    }
+
+    return res.json({ tags: finalTags, preview, genres: finalGenres, intensity, endingType });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Auto-tagging failed.',
+    });
+  }
+});
+
+// Explicit user-action batch AI Fingerprinter for deep sequel/chapter discovery across huge libraries
+app.post('/api/ai/series-fingerprint', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    stories = [],
+  } = req.body || {};
+
+  if (!Array.isArray(stories) || stories.length === 0) {
+    return res.status(400).json({ error: 'Stories batch is required.' });
+  }
+
+  const batch = stories.slice(0, 12).map((s: Record<string, unknown>, i: number) => ({
+    idx: i + 1,
+    id: String(s.id || ''),
+    title: String(s.title || 'Untitled').slice(0, 130),
+    author: String(s.author || '').slice(0, 70),
+    preview: String(s.preview || '').slice(0, 180),
+    opening: String(s.opening || '').slice(0, 950),
+    ending: String(s.ending || '').slice(0, 850),
+  })).filter((s) => s.id);
+
+  if (batch.length === 0) {
+    return res.status(400).json({ error: 'No valid story entries supplied.' });
+  }
+
+  const formatted = batch
+    .map(
+      (s) =>
+        `[${s.idx}] id="${s.id}" | Title: ${s.title}${s.author ? ` | Author: ${s.author}` : ''}${s.preview ? `\nSummary: ${s.preview}` : ''}\nOPENING: ${s.opening}\nENDING: ${s.ending}`
+    )
+    .join('\n\n---\n\n');
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const raw = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0,
+      systemPrompt: `You extract compact narrative fingerprints so a library scanner can later find hidden sequels, chapters, and multi-part stories EVEN when titles have NO "Part 1 / Part 2" indicators.
+For EACH story in the batch, return:
+- "id": exact id string copied verbatim
+- "characters": up to 6 distinct named characters/nicknames (proper nouns only, NO generic roles like "Mom" unless it's the only identifier)
+- "setting": concise 2-5 word main setting (e.g. "Law firm office", "Blackwood boarding school")
+- "plotHook": 1 crisp sentence describing the ongoing scenario/conflict
+- "endsOpen": true if the ending leaves the plot unresolved/mid-arc/open for continuation
+- "startsAsContinuation": true if the opening jumps into an ongoing relationship/event/recap implying a previous chapter
+- "linkClues": up to 4 distinctive rare nouns, fictional names, objects, clubs, places, or rules (e.g. "The Pen", "Room 402", "Mistress Claire's contract")
+
+Return ONLY strict valid JSON:
+{"fingerprints":[{"id":"...","characters":["..."],"setting":"...","plotHook":"...","endsOpen":false,"startsAsContinuation":false,"linkClues":["..."]}]}`,
+      userPrompt: `Extract fingerprints for all ${batch.length} stories:\n\n${formatted}`,
+      maxTokens: 2200,
+      timeoutMs: 75000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(raw);
+    const list = Array.isArray(parsed.fingerprints) ? parsed.fingerprints : [];
+    const now = Date.now();
+    const fingerprints = list
+      .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && f.id))
+      .map((f) => ({
+        id: String(f.id),
+        characters: Array.isArray(f.characters)
+          ? f.characters.map((c) => String(c || '').trim()).filter((c) => c.length >= 2 && c.length <= 40).slice(0, 6)
+          : [],
+        setting: String(f.setting || '').trim().slice(0, 80),
+        plotHook: String(f.plotHook || '').trim().slice(0, 220),
+        endsOpen: Boolean(f.endsOpen),
+        startsAsContinuation: Boolean(f.startsAsContinuation),
+        linkClues: Array.isArray(f.linkClues)
+          ? f.linkClues.map((c) => String(c || '').trim()).filter((c) => c.length >= 2 && c.length <= 50).slice(0, 4)
+          : [],
+        fingerprintedAt: now,
+      }));
+
+    return res.json({ fingerprints });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Story fingerprinting failed.',
+    });
+  }
+});
+
+// Explicit user-action deep AI batch series/sequel discovery (reads a cluster of stories together)
+app.post('/api/ai/discover-series', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    stories = [],
+  } = req.body || {};
+
+  if (!Array.isArray(stories) || stories.length < 2) {
+    return res.status(400).json({ error: 'At least 2 stories are required.' });
+  }
+
+  const dossiers = stories
+    .slice(0, 24)
+    .map((s: Record<string, unknown>, i: number) => ({
+      idx: i + 1,
+      id: String(s.id || ''),
+      title: String(s.title || 'Untitled').slice(0, 140),
+      author: String(s.author || '').slice(0, 80),
+      url: String(s.url || '').slice(0, 120),
+      characters: Array.isArray(s.characters) ? s.characters.slice(0, 6).map(String) : [],
+      setting: String(s.setting || '').slice(0, 80),
+      plotHook: String(s.plotHook || '').slice(0, 200),
+      linkClues: Array.isArray(s.linkClues) ? s.linkClues.slice(0, 4).map(String) : [],
+      endsOpen: Boolean(s.endsOpen),
+      startsAsContinuation: Boolean(s.startsAsContinuation),
+      opening: String(s.opening || '').slice(0, 480),
+      ending: String(s.ending || '').slice(0, 480),
+    }))
+    .filter((s) => s.id);
+
+  const validIds = new Set(dossiers.map((d) => d.id));
+  const formatted = dossiers
+    .map((d) => {
+      const meta = [
+        `[${d.idx}] id="${d.id}"`,
+        `Title: ${d.title}`,
+        d.author ? `Author: ${d.author}` : '',
+        d.url ? `URL: ${d.url}` : '',
+        d.characters.length ? `Characters: ${d.characters.join(', ')}` : '',
+        d.setting ? `Setting: ${d.setting}` : '',
+        d.linkClues.length ? `Clues: ${d.linkClues.join(', ')}` : '',
+        d.endsOpen ? 'EndsOpen: YES' : '',
+        d.startsAsContinuation ? 'StartsAsContinuation: YES' : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      const hook = d.plotHook ? `\nHook: ${d.plotHook}` : '';
+      return `${meta}${hook}\nOpening: ${d.opening}\nEnding: ${d.ending}`;
+    })
+    .join('\n\n====================\n\n');
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const raw = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0,
+      systemPrompt: `You are an expert literary detective scanning a personal fiction archive to discover HIDDEN multi-part stories, sequels, chapters, and alternate-POV continuations — EVEN when titles have NO "Part 1 / Part 2 / Chapter" numbers and even if authors are missing or formatted differently.
+
+CRITICAL ACCURACY RULES:
+- ONLY group stories together if they genuinely belong to the SAME continuous story world/plot (same specific protagonists + ongoing events, direct ending->opening pickup, shared unique fictional object/location/contract, or alternate POV of the exact same events).
+- DO NOT group unrelated stories just because they share the same kink, fetish, trope, or generic name (like two unrelated stories both having a character named "Sarah" or "Emma").
+- If unsure, OMIT the group rather than creating a false link!
+- Order every group's members in exact chronological reading order (1, 2, 3...).
+- Confidence 0-100: only include groups with confidence >= 72.
+- Give each group a clean, descriptive "seriesTitle" and a concise 1-sentence "reason" explaining the concrete evidence (e.g., "Both follow Maya and Derek after the hotel contract; B opens the morning after A's ending").
+
+Return ONLY strict valid JSON:
+{"groups":[{"seriesTitle":"...","confidence":92,"reason":"...","members":[{"storyId":"...","order":1,"label":"Part 1"}]}]}`,
+      userPrompt: `Analyze these ${dossiers.length} stories together and group ONLY genuine multi-part / sequel / chapter chains:\n\n${formatted}`,
+      maxTokens: 2000,
+      timeoutMs: 80000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(raw);
+    const rawGroups = Array.isArray(parsed.groups) ? parsed.groups : [];
+    const groups = rawGroups
+      .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+      .map((g) => {
+        const confidence = Math.max(0, Math.min(100, Number(g.confidence) || 0));
+        const seenMember = new Set<string>();
+        const members = (Array.isArray(g.members) ? g.members : [])
+          .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+          .map((m, idx) => ({
+            storyId: String(m.storyId || ''),
+            order: Number(m.order) || idx + 1,
+            label: String(m.label || `Part ${idx + 1}`).trim().slice(0, 28),
+          }))
+          .filter((m) => validIds.has(m.storyId) && !seenMember.has(m.storyId) && (seenMember.add(m.storyId), true))
+          .sort((a, b) => a.order - b.order);
+
+        return {
+          seriesTitle: String(g.seriesTitle || 'Untitled Series').trim().slice(0, 120),
+          confidence,
+          reason: String(g.reason || '').trim().slice(0, 260),
+          members,
+        };
+      })
+      .filter((g) => g.confidence >= 72 && g.members.length >= 2);
+
+    return res.json({ groups });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Series discovery failed.',
+    });
+  }
+});
+
+// Explicit user-action series continuation verifier (checks whether Story B directly continues Story A)
+app.post('/api/ai/verify-series', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    storyA = {},
+    storyB = {},
+  } = req.body || {};
+
+  if (!storyA?.title || !storyB?.title) {
+    return res.status(400).json({ error: 'Both storyA and storyB are required.' });
+  }
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const raw = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0,
+      systemPrompt: `You determine with HIGH PRECISION whether Story B is a direct sequel or next part of Story A in a fiction archive.
+Only answer true if BOTH stories clearly share the same specific characters, ongoing plot, or setting continuity.
+If they merely share a trope/kink or are unrelated, answer false.
+Also specify which story comes first ("A_FIRST" or "B_FIRST" or "UNKNOWN") and a short seriesTitle if connected.
+Return ONLY valid JSON:
+{"sameSeries":true,"confidence":90,"order":"A_FIRST","seriesTitle":"...","reason":"..."}`,
+      userPrompt: `STORY A:
+Title: ${String(storyA.title || '').slice(0, 140)}
+Author: ${String(storyA.author || 'Unknown').slice(0, 80)}
+Opening: ${String(storyA.opening || '').slice(0, 700)}
+Ending: ${String(storyA.ending || '').slice(0, 900)}
+
+STORY B:
+Title: ${String(storyB.title || '').slice(0, 140)}
+Author: ${String(storyB.author || 'Unknown').slice(0, 80)}
+Opening: ${String(storyB.opening || '').slice(0, 900)}
+Ending: ${String(storyB.ending || '').slice(0, 700)}`,
+      maxTokens: 350,
+      timeoutMs: 30000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(raw);
+    const confidence = Math.max(0, Math.min(100, Number(parsed.confidence) || 0));
+    const orderRaw = String(parsed.order || 'UNKNOWN').toUpperCase();
+    const order = orderRaw === 'A_FIRST' || orderRaw === 'B_FIRST' ? orderRaw : 'UNKNOWN';
+    return res.json({
+      sameSeries: Boolean(parsed.sameSeries) && confidence >= 75,
+      confidence,
+      order,
+      seriesTitle: String(parsed.seriesTitle || '').trim().slice(0, 120),
+      reason: String(parsed.reason || '').trim().slice(0, 200),
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Series verification failed.',
     });
   }
 });

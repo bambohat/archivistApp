@@ -18,6 +18,7 @@ import {
   type ReadingSettings,
   type Story,
   type StoryIntelAnalysis,
+  type TaggingProfile,
 } from './types/archive';
 import {
   archivistDB,
@@ -25,10 +26,13 @@ import {
   loadAISettings,
   loadDefaultLibraryView,
   loadReadingSettings,
+  loadTaggingProfile,
   saveAISettingsLocal,
   saveDefaultLibraryViewLocal,
   saveReadingSettingsLocal,
+  saveTaggingProfileLocal,
 } from './db/database';
+import { DEFAULT_TAGGING_PROFILE } from './utils/tagTaxonomy';
 import { generateUUID } from './utils/textTools';
 import { NavBar } from './components/NavBar';
 import { LibraryView } from './components/LibraryView';
@@ -40,6 +44,9 @@ import { ReaderView } from './components/ReaderView';
 import type { StoryIntelProgress } from './components/StoryIntelModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { AutoTagModal } from './components/AutoTagModal';
+import { QuickTagEditorModal } from './components/QuickTagEditorModal';
+import { SeriesManagerModal } from './components/SeriesManagerModal';
 import { Toast, type ToastMessage } from './components/Toast';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 
@@ -68,10 +75,18 @@ export default function App() {
   const [defaultLibraryView, setDefaultLibraryView] = useState<LibraryViewMode>(() =>
     loadDefaultLibraryView('cards')
   );
+  const [taggingProfile, setTaggingProfile] = useState<TaggingProfile>(() =>
+    loadTaggingProfile(DEFAULT_TAGGING_PROFILE)
+  );
 
   const handleChangeDefaultLibraryView = (mode: LibraryViewMode) => {
     setDefaultLibraryView(mode);
     saveDefaultLibraryViewLocal(mode);
+  };
+
+  const handleChangeTaggingProfile = (next: TaggingProfile) => {
+    setTaggingProfile(next);
+    saveTaggingProfileLocal(next);
   };
 
   // Active Reader State
@@ -94,6 +109,10 @@ export default function App() {
 
   // Favorite Confirmation State
   const [pendingFavoriteStory, setPendingFavoriteStory] = useState<Story | null>(null);
+  const [autoTagOpen, setAutoTagOpen] = useState(false);
+  const [autoTagTab, setAutoTagTab] = useState<'scan' | 'rules' | 'unify'>('scan');
+  const [quickTagStory, setQuickTagStory] = useState<Story | null>(null);
+  const [seriesOpen, setSeriesOpen] = useState(false);
 
   // Android Web Share Target Draft
   const [sharedDraft, setSharedDraft] = useState<{
@@ -633,6 +652,26 @@ export default function App() {
     [allStories]
   );
 
+  const untaggedCount = useMemo(
+    () => allStories.reduce((acc, s) => acc + (s.tags.length === 0 ? 1 : 0), 0),
+    [allStories]
+  );
+
+  const seriesCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of allStories) {
+      if (s.seriesId) map.set(s.seriesId, (map.get(s.seriesId) || 0) + 1);
+    }
+    return map;
+  }, [allStories]);
+
+  const readingSeriesStories = useMemo(() => {
+    if (!readingStory?.seriesId) return [];
+    return allStories
+      .filter((s) => s.seriesId === readingStory.seriesId)
+      .sort((a, b) => (a.seriesOrder ?? 999) - (b.seriesOrder ?? 999));
+  }, [allStories, readingStory?.seriesId]);
+
   return (
     <div className="min-h-screen bg-black text-zinc-100 lg:pl-60">
       <NavBar
@@ -659,6 +698,8 @@ export default function App() {
               totalFiltered={totalFiltered}
               allStoriesCount={allStories.length}
               favoritesCount={favoritesCount}
+              untaggedCount={untaggedCount}
+              seriesCountMap={seriesCountMap}
               folders={folders}
               history={history}
               filters={filters}
@@ -671,6 +712,12 @@ export default function App() {
                 setPage(1);
               }}
               onOpenFilters={() => setFiltersOpen(true)}
+              onOpenAutoTag={() => {
+                setAutoTagTab('scan');
+                setAutoTagOpen(true);
+              }}
+              onOpenSeries={() => setSeriesOpen(true)}
+              onEditTags={(story) => setQuickTagStory(story)}
               onOpenStory={handleOpenStory}
               onOpenStoryById={async (storyId) => {
                 const found = await archivistDB.getStoryById(storyId);
@@ -690,6 +737,7 @@ export default function App() {
             <AddView
               folders={folders}
               existingStories={allStories}
+              taggingProfile={taggingProfile}
               sharedDraft={sharedDraft}
               onConsumeSharedDraft={() => setSharedDraft(null)}
               onSaveStory={handleSaveNewStory}
@@ -738,6 +786,7 @@ export default function App() {
       <FiltersDrawer
         open={filtersOpen}
         filters={filters}
+        taggingProfile={taggingProfile}
         onChange={(next) => {
           setFilters(next);
           setPage(1);
@@ -770,8 +819,48 @@ export default function App() {
         onCancel={() => setPendingFavoriteStory(null)}
       />
 
+      <AutoTagModal
+        open={autoTagOpen}
+        initialTab={autoTagTab}
+        stories={allStories}
+        aiSettings={aiSettings}
+        taggingProfile={taggingProfile}
+        onChangeTaggingProfile={handleChangeTaggingProfile}
+        onClose={() => setAutoTagOpen(false)}
+        onOpenSettings={() => setActiveTab('settings')}
+        onRefreshStories={refreshData}
+        onNotify={notify}
+      />
+
+      <QuickTagEditorModal
+        story={quickTagStory}
+        aiSettings={aiSettings}
+        taggingProfile={taggingProfile}
+        onClose={() => setQuickTagStory(null)}
+        onOpenTagRules={() => {
+          setAutoTagTab('rules');
+          setAutoTagOpen(true);
+        }}
+        onSaved={async (updated) => {
+          if (readingStory?.id === updated.id) setReadingStory(updated);
+          await refreshData();
+        }}
+        onNotify={notify}
+      />
+
+      <SeriesManagerModal
+        open={seriesOpen}
+        stories={allStories}
+        aiSettings={aiSettings}
+        onClose={() => setSeriesOpen(false)}
+        onOpenStory={(st) => handleOpenStory(st)}
+        onRefreshStories={refreshData}
+        onNotify={notify}
+      />
+
       {readingStory && (
         <ReaderView
+          key={readingStory.id}
           story={readingStory}
           folders={folders}
           chapters={readingChapters}
@@ -779,7 +868,11 @@ export default function App() {
           analyses={readingAnalyses}
           aiSettings={aiSettings}
           readingSettings={readingSettings}
+          taggingProfile={taggingProfile}
           initialChapterIndex={readingInitialChapter}
+          seriesStories={readingSeriesStories}
+          onOpenSeriesStory={(part) => handleOpenStory(part, 0)}
+          onEditTags={(st) => setQuickTagStory(st)}
           onReadingSettingsChange={handleReadingSettingsChange}
           onClose={() => {
             setReadingStory(null);

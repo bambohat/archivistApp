@@ -21,9 +21,11 @@ import {
   ChevronsRight,
   Clock,
   X,
+  Sparkles,
+  Layers,
+  Tag,
 } from 'lucide-react';
 import {
-  ENDING_META,
   type FilterState,
   type Folder,
   type HistoryEntry,
@@ -33,6 +35,7 @@ import {
 } from '../types/archive';
 import { formatWordCount, isMostlyRTL } from '../utils/textTools';
 import { getStoryDisplayImage } from '../utils/richText';
+import { endingDisplayLabel } from '../utils/tagTaxonomy';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface LibraryViewProps {
@@ -40,6 +43,8 @@ interface LibraryViewProps {
   totalFiltered: number;
   allStoriesCount: number;
   favoritesCount: number;
+  untaggedCount?: number;
+  seriesCountMap?: Map<string, number>;
   folders: Folder[];
   history: HistoryEntry[];
   filters: FilterState;
@@ -49,6 +54,9 @@ interface LibraryViewProps {
   onPageChange: (p: number) => void;
   onFiltersChange: (next: FilterState) => void;
   onOpenFilters: () => void;
+  onOpenAutoTag?: () => void;
+  onOpenSeries?: () => void;
+  onEditTags?: (story: Story) => void;
   onOpenStory: (story: Story) => void;
   onOpenStoryById: (storyId: string) => void;
   onToggleFavorite: (story: Story) => void;
@@ -74,6 +82,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   totalFiltered,
   allStoriesCount,
   favoritesCount,
+  untaggedCount = 0,
+  seriesCountMap,
   folders,
   history,
   filters,
@@ -83,6 +93,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onPageChange,
   onFiltersChange,
   onOpenFilters,
+  onOpenAutoTag,
+  onOpenSeries,
+  onEditTags,
   onOpenStory,
   onOpenStoryById,
   onToggleFavorite,
@@ -105,6 +118,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [pendingDeleteFolder, setPendingDeleteFolder] = useState<Folder | null>(null);
   const [jumpInput, setJumpInput] = useState('');
   const [showJumpForm, setShowJumpForm] = useState(false);
+  const [expandedTagStoryIds, setExpandedTagStoryIds] = useState<Set<string>>(new Set());
 
   const folderNameMap = useMemo(
     () => new Map(folders.map((f) => [f.id, f.name])),
@@ -122,9 +136,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (filters.includeTags.length) n += filters.includeTags.length;
     if (filters.excludeTags.length) n += filters.excludeTags.length;
     if (filters.genres.length) n += filters.genres.length;
-    if (filters.tones.length) n += filters.tones.length;
-    if (filters.includeWarnings.length) n += filters.includeWarnings.length;
-    if (filters.excludeWarnings.length) n += filters.excludeWarnings.length;
+    if (filters.intensities?.length) n += filters.intensities.length;
     if (filters.endingTypes.length) n += filters.endingTypes.length;
     if (filters.wordCountRange !== 'any') {
       if (
@@ -282,6 +294,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           })}
 
           <div className="ml-auto flex items-center gap-2 shrink-0">
+            {onOpenAutoTag && (
+              <button
+                type="button"
+                onClick={onOpenAutoTag}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[#c99600]/60 bg-[#221902] text-[#f5b800] hover:border-[#facc15] transition-colors whitespace-nowrap min-h-[38px]"
+                title="AI Auto-Tag & 2-line preview"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auto-Tag
+                {untaggedCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#f5b800] text-black text-[10px] font-bold tabular-nums leading-none">
+                    {untaggedCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenSeries && (
+              <button
+                type="button"
+                onClick={onOpenSeries}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-[#26262a] bg-[#0b0b0d] text-zinc-300 hover:border-[#f5b800]/60 hover:text-[#f5b800] transition-colors whitespace-nowrap min-h-[38px]"
+                title="Detect & manage multi-part series"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Series
+              </button>
+            )}
             <button
               onClick={() => {
                 if (selectionMode) clearSelection();
@@ -442,9 +481,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {stories.map((story) => {
                 const rtl = isMostlyRTL(`${story.title} ${story.excerpt}`);
                 const selected = selectedIds.has(story.id);
-                const ending = story.endingType ? ENDING_META[story.endingType] : null;
+                const endingLabel = story.endingType ? endingDisplayLabel(story.endingType) : '';
                 const folderName = story.folderId ? folderNameMap.get(story.folderId) : undefined;
                 const avatarSrc = getStoryDisplayImage(story);
+                const previewText = story.aiPreview?.trim() || story.excerpt;
+                const seriesTotal = story.seriesId ? (seriesCountMap?.get(story.seriesId) || 0) : 0;
+                const showSeriesBadge = seriesTotal > 1;
 
                 if (viewMode === 'minimal') {
                   return (
@@ -526,7 +568,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           <div className="text-sm font-bold text-white truncate">{story.title}</div>
                           <div className="text-xs text-zinc-400 truncate mt-0.5">
                             {story.author || 'Unknown'} · {formatWordCount(story.wordCount)} words
-                            {ending ? ` · ${ending.label}` : ''}
+                            {endingLabel ? ` · ${endingLabel}` : ''}
                           </div>
                         </div>
                       </button>
@@ -566,8 +608,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <h3 className="text-sm font-bold text-white line-clamp-2">
                           {story.title}
                         </h3>
-                        <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
-                          {story.excerpt}
+                        {showSeriesBadge && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#221902] border border-[#f5b800]/35 text-[10px] font-semibold text-[#facc15] tabular-nums">
+                            <Layers className="w-2.5 h-2.5" />
+                            {story.seriesLabel || `Part ${story.seriesOrder || 1}`} / {seriesTotal}
+                          </span>
+                        )}
+                        <p className={`text-xs leading-relaxed ${story.aiPreview ? 'text-zinc-300' : 'text-zinc-400 line-clamp-3'}`}>
+                          {previewText}
                         </p>
                       </div>
                       <div className="flex items-center justify-between pt-3 text-[11px] text-zinc-500">
@@ -619,17 +667,90 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                       <p
                         dir={rtl ? 'rtl' : 'ltr'}
-                        className="text-[14px] text-zinc-400 leading-relaxed line-clamp-3 mb-4 flex-1"
+                        className={`text-[14px] leading-relaxed mb-3 flex-1 ${
+                          story.aiPreview ? 'text-zinc-200' : 'text-zinc-400 line-clamp-3'
+                        }`}
                       >
-                        {story.excerpt}
+                        {previewText}
                       </p>
+
+                      {/* Smart Tags + Series Badge (tap +N to expand all inline) */}
+                      {(showSeriesBadge || story.tags.length > 0) && (() => {
+                        const expanded = expandedTagStoryIds.has(story.id);
+                        const visibleTags = expanded ? story.tags : story.tags.slice(0, 5);
+                        const hiddenCount = story.tags.length - visibleTags.length;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                            {showSeriesBadge && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#221902] border border-[#f5b800]/45 text-[10px] font-bold text-[#facc15] tabular-nums">
+                                <Layers className="w-3 h-3" />
+                                {story.seriesLabel || `Part ${story.seriesOrder || 1}`} of {seriesTotal}
+                              </span>
+                            )}
+                            {visibleTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-2 py-0.5 rounded-full bg-[#1d1d22] border border-[#2f2f37] text-[10px] font-medium text-zinc-300"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                            {hiddenCount > 0 && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedTagStoryIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.add(story.id);
+                                    return next;
+                                  });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setExpandedTagStoryIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(story.id);
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                className="px-1.5 py-0.5 rounded-full bg-[#27272d] text-[10px] text-[#facc15] font-semibold tabular-nums hover:bg-[#33333c]"
+                                title="Show all tags"
+                              >
+                                +{hiddenCount}
+                              </span>
+                            )}
+                            {expanded && story.tags.length > 5 && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedTagStoryIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(story.id);
+                                    return next;
+                                  });
+                                }}
+                                className="text-[10px] text-zinc-500 hover:text-zinc-300 px-1"
+                              >
+                                less
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Clean metadata row matching Screenshot 1 (Ending icon + label, Intensity icon + label) */}
                       <div className="flex items-center flex-wrap gap-3 text-xs font-medium">
-                        {ending && (
+                        {endingLabel && (
                           <span className="inline-flex items-center gap-1.5 text-zinc-300">
                             <CircleDot className="w-3.5 h-3.5 text-sky-400" />
-                            {ending.label}
+                            {endingLabel}
                           </span>
                         )}
                         {story.intensity && (
@@ -645,22 +766,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
                     </button>
 
-                    {/* Split Bottom Action Row matching Screenshot 1: Favorite | Folder */}
-                    <div className="grid grid-cols-2 border-t border-[#26262a] divide-x divide-[#26262a]">
+                    {/* Split Bottom Action Row: Favorite | Tags | Folder */}
+                    <div
+                      className={`grid ${onEditTags ? 'grid-cols-3' : 'grid-cols-2'} border-t border-[#26262a] divide-x divide-[#26262a]`}
+                    >
                       <button
                         onClick={() => onToggleFavorite(story)}
-                        className="flex items-center justify-center gap-2 py-3 text-xs font-semibold text-zinc-200 hover:bg-[#1b1b1f] transition-colors min-h-[44px]"
+                        className="flex items-center justify-center gap-1.5 py-3 text-xs font-semibold text-zinc-200 hover:bg-[#1b1b1f] transition-colors min-h-[44px]"
                       >
                         <Heart
                           className={`w-4 h-4 ${
                             story.favorite ? 'fill-rose-400 text-rose-400' : 'text-zinc-300'
                           }`}
                         />
-                        {story.favorite ? 'Favorited' : 'Favorite'}
+                        {story.favorite ? 'Fav' : 'Favorite'}
                       </button>
+                      {onEditTags && (
+                        <button
+                          onClick={() => onEditTags(story)}
+                          className="flex items-center justify-center gap-1.5 py-3 text-xs font-semibold text-zinc-200 hover:bg-[#1b1b1f] transition-colors min-h-[44px]"
+                          title="Edit tags & preview or AI re-tag this story"
+                        >
+                          <Tag className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span>Tags</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => onOpenFolderPicker([story.id], story.folderId)}
-                        className="flex items-center justify-center gap-2 py-3 text-xs font-semibold text-zinc-200 hover:bg-[#1b1b1f] transition-colors min-h-[44px] px-2"
+                        className="flex items-center justify-center gap-1.5 py-3 text-xs font-semibold text-zinc-200 hover:bg-[#1b1b1f] transition-colors min-h-[44px] px-2"
                       >
                         <FolderIcon className="w-4 h-4 text-[#f5b800] shrink-0" />
                         <span className="truncate">{folderName || 'Folder'}</span>

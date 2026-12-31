@@ -87,15 +87,20 @@
     ├── utils/
     │   ├── richText.ts               # Allowlist HTML sanitizer, safe URL/image/color checks, compression, figure HTML
     │   ├── notionImporter.ts         # Smart Notion Markdown & CSV export scanner (ZIP/nested ZIP/folder/files), auto-mapper, safe MD->HTML
+    │   ├── bulkZipImporter.ts        # Universal bulk ZIP/EPUB/TXT/MD/HTML/RTF/JSON importer (full EPUB chapters, metadata, covers & inline images)
+    │   ├── seriesLinker.ts           # High-precision multi-part series detector (title patterns, URL slugs, same-author character continuity)
     │   ├── textTools.ts              # UUID, language/RTL detection, word count, clean text, chapter split, seed data
     │   └── exporter.ts               # JSON, Plain Text UTF-8, Obsidian ZIP, Standalone Offline HTML, single MD
     └── components/
         ├── NavBar.tsx                # Responsive bottom nav (mobile) / sidebar (desktop) for 4 main tabs
-        ├── LibraryView.tsx           # Library/Favorites/Folders, 4 view modes, avatars, bulk ops, pagination, history
+        ├── LibraryView.tsx           # Library/Favorites/Folders, 4 view modes, avatars, aiPreview, tags, series badges, Auto-Tag/Series buttons, instant paging + jump-to-page
         ├── FiltersDrawer.tsx         # Slide-over multi-facet filter drawer (incl. custom word count ops)
         ├── FolderPickerModal.tsx     # Nested folder tree picker for creating/moving stories
-        ├── AddView.tsx               # Quick paste, TXT/MD/JSON import, Android share, multi-page URL fetcher, Notion tab
+        ├── AddView.tsx               # From URL, Manual Entry, Bulk / ZIP (ZIP/EPUB/TXT + Notion Export)
         ├── NotionImportPanel.tsx     # Smart Notion .ZIP/folder/.MD+.CSV importer with preview, column mapping & progress bar
+        ├── BulkZipImportPanel.tsx    # Bulk .ZIP/.EPUB/.TXT/.HTML/.MD/.RTF/.JSON importer with auto-series linking
+        ├── AutoTagModal.tsx          # Explicit user-triggered AI Auto-Tagger (specific tags + spoiler-free 2-line previews, batch/stop)
+        ├── SeriesManagerModal.tsx    # Scan/link/unlink multi-part series + optional AI verification for ambiguous pairs
         ├── ReaderView.tsx            # Fast reader, chapters, bookmarks, settings, clean text, in-reader search, lightbox, Edit Story (Details/Cover + RichStoryEditor)
         ├── RichStoryEditor.tsx       # Full WYSIWYG rich-text editor + smart inline image controls + HTML source toggle
         ├── SearchView.tsx            # 3-mode search: Deep Semantic (3-stage AI), Boolean, Tags
@@ -162,7 +167,7 @@
 
 ### Core Entities
 - **`Story`**:
-  - Identity: `id` (UUID), `title`, `author`, `excerpt`, `content` (combined plain-text mirror), `richContent?` (sanitized HTML with formatting & inline images), `coverImage?` (custom avatar/cover data URL or https URL), `firstImage?` (auto-cached first inline image for instant Library avatar rendering)
+  - Identity: `id` (UUID), `title`, `author`, `excerpt`, `aiPreview?` (AI spoiler-free 2-line preview), `seriesId?`, `seriesTitle?`, `seriesOrder?`, `seriesLabel?`, `content` (combined plain-text mirror), `richContent?` (sanitized HTML with formatting & inline images), `coverImage?` (custom avatar/cover data URL or https URL), `firstImage?` (auto-cached first inline image for instant Library avatar rendering)
   - Metrics: `chapterCount`, `wordCount`, `language: 'en' | 'ar' | 'zh' | 'mixed'`, `contentHash`
   - Taxonomy: `tags[]`, `genres[]`, `tone`, `warnings[]`, `endingType: EndingType | null`, `intensity: IntensityLevel | null`, `readingStatus`, `favorite: boolean`, `folderId: string | null`, `sourceUrls[]`, `customMetadata: Record<string, string>`
   - Reading State: `lastReadAt`, `lastChapterIndex`, `scrollProgress` (`0..1`)
@@ -347,6 +352,8 @@ Express server listens on `Number(process.env.PORT) || 3000` bound to `0.0.0.0` 
 | `/api/ai/story-intel` | `POST` | Synthesizes chapter digests into strict `StoryIntelStructured` JSON |
 | `/api/ai/expand-query` | `POST` | Stage 1 Smart Semantic Search: expands vague user query into concepts, tropes, subtext, and synonyms |
 | `/api/ai/rerank` | `POST` | Stage 3 Smart Semantic Search: holistically judges candidate stories (multi-passage + intel) and assigns match tiers & reasons |
+| `/api/ai/autotag` | `POST` | Explicit user-triggered AI Auto-Tagger returning 5–10 specific erotica/trope tags (vague filler banned) + 2-line spoiler-free preview + optional tone/intensity/genres |
+| `/api/ai/verify-series` | `POST` | Explicit AI continuation check comparing Story A ending vs Story B opening to confirm direct sequel order |
 
 ---
 

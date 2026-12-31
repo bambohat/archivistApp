@@ -13,6 +13,7 @@ import type {
   SearchHit,
   Story,
   StoryIntelAnalysis,
+  TaggingProfile,
 } from '../types/archive';
 import {
   cosineSimilarity,
@@ -293,6 +294,15 @@ class ArchivistDatabase {
       richContent: safeRichContent || undefined,
       coverImage: safeCoverImage,
       firstImage: cachedFirstImage,
+      aiPreview: existing?.aiPreview,
+      aiTaggedAt: existing?.aiTaggedAt,
+      aiFingerprint: existing?.aiFingerprint,
+      seriesId: existing?.seriesId,
+      seriesTitle: existing?.seriesTitle,
+      seriesOrder: existing?.seriesOrder,
+      seriesLabel: existing?.seriesLabel,
+      seriesReason: existing?.seriesReason,
+      seriesConfidence: existing?.seriesConfidence,
       chapterCount: rawChapters.length,
       wordCount,
       tags: input.tags ?? existing?.tags ?? [],
@@ -1667,31 +1677,35 @@ export function filterAndSortStories(
   const q = normalizeMultilingual(filters.query.trim());
   const incTagsNorm = filters.includeTags.map((t) => normalizeMultilingual(t));
   const excTagsNorm = filters.excludeTags.map((t) => normalizeMultilingual(t));
-  const tonesLower = filters.tones.map((t) => t.toLowerCase());
+  const genresLower = filters.genres.map((g) => g.toLowerCase());
+  const endingFilterNorm = filters.endingTypes.map((e) => e.toLowerCase().replace(/[\s_-]+/g, ''));
+  const intensityFilterLower = (filters.intensities || []).map((i) => i.toLowerCase());
 
   const filtered = all.filter((s) => {
     if (filters.favoritesOnly && !s.favorite) return false;
     if (filters.folderId !== null && s.folderId !== filters.folderId) return false;
     if (filters.readingStatus.length > 0 && !filters.readingStatus.includes(s.readingStatus)) return false;
-    if (filters.endingTypes.length > 0) {
-      if (!s.endingType || !filters.endingTypes.includes(s.endingType)) return false;
+    if (endingFilterNorm.length > 0) {
+      const storyEnd = (s.endingType || '').toLowerCase().replace(/[\s_-]+/g, '');
+      const storyEndAlt = storyEnd === 'badending' ? 'badend' : storyEnd;
+      if (!storyEnd || (!endingFilterNorm.includes(storyEnd) && !endingFilterNorm.includes(storyEndAlt))) {
+        return false;
+      }
     }
-    if (filters.genres.length > 0 && !filters.genres.some((g) => s.genres.includes(g) || s.tags.includes(g))) {
-      return false;
+    if (intensityFilterLower.length > 0) {
+      if (!s.intensity || !intensityFilterLower.includes(s.intensity.toLowerCase())) return false;
     }
-    if (tonesLower.length > 0 && !tonesLower.includes(s.tone.toLowerCase())) {
-      return false;
+    if (genresLower.length > 0) {
+      const storyGenresLower = new Set(s.genres.map((g) => g.toLowerCase()));
+      const storyTagsLower = new Set(s.tags.map((t) => t.toLowerCase()));
+      if (!genresLower.some((g) => storyGenresLower.has(g) || storyTagsLower.has(g))) {
+        return false;
+      }
     }
     if (incTagsNorm.length > 0 || excTagsNorm.length > 0) {
       const lowerTags = new Set(s.tags.map((t) => normalizeMultilingual(t)));
       if (incTagsNorm.length > 0 && !incTagsNorm.every((t) => lowerTags.has(t))) return false;
       if (excTagsNorm.length > 0 && excTagsNorm.some((t) => lowerTags.has(t))) return false;
-    }
-    if (filters.includeWarnings.length > 0) {
-      if (!filters.includeWarnings.every((w) => s.warnings.includes(w))) return false;
-    }
-    if (filters.excludeWarnings.length > 0) {
-      if (filters.excludeWarnings.some((w) => s.warnings.includes(w))) return false;
     }
     if (filters.wordCountRange !== 'any') {
       const wc = s.wordCount;
@@ -1787,3 +1801,74 @@ export function loadReadingSettings<T>(fallback: T): T {
 export function saveReadingSettingsLocal<T>(settings: T): void {
   localStorage.setItem(READING_SETTINGS_KEY, JSON.stringify(settings));
 }
+
+const TAGGING_PROFILE_KEY = 'the_archivist_tagging_profile_v1';
+
+export function loadTaggingProfile(fallback: TaggingProfile): TaggingProfile {
+  try {
+    const raw = localStorage.getItem(TAGGING_PROFILE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<TaggingProfile>;
+    return {
+      canonicalTags: Array.isArray(parsed.canonicalTags) && parsed.canonicalTags.length > 0
+        ? parsed.canonicalTags.map((t) => String(t).trim()).filter(Boolean)
+        : fallback.canonicalTags,
+      canonicalGenres: Array.isArray(parsed.canonicalGenres) && parsed.canonicalGenres.length > 0
+        ? parsed.canonicalGenres.map((t) => String(t).trim()).filter(Boolean)
+        : fallback.canonicalGenres,
+      canonicalIntensities: Array.isArray(parsed.canonicalIntensities) && parsed.canonicalIntensities.length > 0
+        ? parsed.canonicalIntensities.map((t) => String(t).trim()).filter(Boolean)
+        : fallback.canonicalIntensities,
+      canonicalEndings: Array.isArray(parsed.canonicalEndings) && parsed.canonicalEndings.length > 0
+        ? parsed.canonicalEndings.map((t) => String(t).trim()).filter(Boolean)
+        : fallback.canonicalEndings,
+      aliases: parsed.aliases && typeof parsed.aliases === 'object' && !Array.isArray(parsed.aliases)
+        ? Object.fromEntries(
+            Object.entries(parsed.aliases).filter(
+              ([k, v]) =>
+                k !== '__proto__' &&
+                k !== 'constructor' &&
+                k !== 'prototype' &&
+                typeof v === 'string' &&
+                v.trim().length > 0
+            )
+          )
+        : fallback.aliases,
+      bannedTags: Array.isArray(parsed.bannedTags)
+        ? parsed.bannedTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+        : fallback.bannedTags,
+      strictMode: typeof parsed.strictMode === 'boolean' ? parsed.strictMode : fallback.strictMode,
+      strictGenres: typeof parsed.strictGenres === 'boolean' ? parsed.strictGenres : fallback.strictGenres,
+      strictIntensity: typeof parsed.strictIntensity === 'boolean' ? parsed.strictIntensity : fallback.strictIntensity,
+      strictEnding: typeof parsed.strictEnding === 'boolean' ? parsed.strictEnding : fallback.strictEnding,
+      minTags: typeof parsed.minTags === 'number' ? Math.max(1, Math.min(10, Math.round(parsed.minTags))) : fallback.minTags,
+      maxTags: typeof parsed.maxTags === 'number' ? Math.max(1, Math.min(12, Math.round(parsed.maxTags))) : fallback.maxTags,
+      maxGenres: typeof parsed.maxGenres === 'number' ? Math.max(1, Math.min(5, Math.round(parsed.maxGenres))) : fallback.maxGenres,
+      previewMaxChars:
+        typeof parsed.previewMaxChars === 'number'
+          ? Math.max(80, Math.min(220, Math.round(parsed.previewMaxChars)))
+          : fallback.previewMaxChars,
+      previewStylePrompt:
+        typeof parsed.previewStylePrompt === 'string' && parsed.previewStylePrompt.trim()
+          ? parsed.previewStylePrompt
+          : fallback.previewStylePrompt,
+      customPrompt: typeof parsed.customPrompt === 'string' ? parsed.customPrompt : fallback.customPrompt,
+      temperature:
+        typeof parsed.temperature === 'number'
+          ? Math.max(0, Math.min(1, Number(parsed.temperature.toFixed(2))))
+          : fallback.temperature,
+      includeMeta: typeof parsed.includeMeta === 'boolean' ? parsed.includeMeta : fallback.includeMeta,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveTaggingProfileLocal(profile: TaggingProfile): void {
+  try {
+    localStorage.setItem(TAGGING_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore storage errors
+  }
+}
+

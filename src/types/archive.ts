@@ -8,9 +8,9 @@ export type SearchMode = 'deep' | 'boolean' | 'tags';
 
 export type ReadingStatus = 'unread' | 'in_progress' | 'completed';
 
-export type EndingType = 'permanent' | 'free' | 'hea' | 'bad_end' | 'death' | 'open';
+export type EndingType = 'permanent' | 'free' | 'hea' | 'bad_end' | 'death' | 'open' | (string & {});
 
-export type IntensityLevel = 'Mild' | 'Medium' | 'Intense';
+export type IntensityLevel = 'Mild' | 'Medium' | 'Intense' | (string & {});
 
 export type AIProviderType = 'openai-compatible' | 'gemini' | 'anthropic' | 'ollama';
 
@@ -44,6 +44,15 @@ export interface Story {
   richContent?: string; // Optional sanitized rich HTML mirror with formatting & inline images
   coverImage?: string; // Optional custom avatar/cover image (compressed data URL or https URL)
   firstImage?: string; // Auto-cached first inline image from richContent for fast Library avatar rendering
+  aiPreview?: string; // Optional AI-generated short complete spoiler-free preview shown in Library cards
+  aiTaggedAt?: number; // Timestamp of last AI auto-tag run
+  aiFingerprint?: StoryAIFingerprint; // Cached compact AI reading fingerprint for deep sequel discovery
+  seriesId?: string; // Shared ID linking multi-part stories together (even without Part 1/2 in titles)
+  seriesTitle?: string; // Display name for the linked series
+  seriesOrder?: number; // 1-based reading order within the series
+  seriesLabel?: string; // Optional short badge label (e.g. "Part 2")
+  seriesReason?: string; // Short explanation of why these parts are linked
+  seriesConfidence?: number; // 0-100 confidence score from detector/AI
   chapterCount: number;
   wordCount: number;
   tags: string[];
@@ -144,6 +153,37 @@ export interface BackupSnapshot {
   payloadJson: string;
 }
 
+export interface StoryAIFingerprint {
+  characters: string[];
+  setting: string;
+  plotHook: string;
+  endsOpen: boolean;
+  startsAsContinuation: boolean;
+  linkClues: string[];
+  fingerprintedAt: number;
+}
+
+export interface TaggingProfile {
+  canonicalTags: string[];
+  canonicalGenres: string[];
+  canonicalIntensities: string[];
+  canonicalEndings: string[];
+  aliases: Record<string, string>;
+  bannedTags: string[];
+  strictMode: boolean;
+  strictGenres: boolean;
+  strictIntensity: boolean;
+  strictEnding: boolean;
+  minTags: number;
+  maxTags: number;
+  maxGenres: number;
+  previewMaxChars: number;
+  previewStylePrompt: string;
+  customPrompt: string;
+  temperature: number;
+  includeMeta: boolean;
+}
+
 export interface AISettings {
   provider: AIProviderType;
   baseUrl: string;
@@ -175,6 +215,7 @@ export interface FilterState {
   includeWarnings: string[];
   excludeWarnings: string[];
   endingTypes: EndingType[];
+  intensities?: IntensityLevel[];
   wordCountRange: 'any' | 'short' | 'medium' | 'long' | 'novel' | 'custom';
   customWordCountOp: 'exact' | 'lt' | 'gt' | 'between';
   customWordCountValue: number | null;
@@ -265,6 +306,7 @@ export const DEFAULT_FILTER_STATE: FilterState = {
   includeWarnings: [],
   excludeWarnings: [],
   endingTypes: [],
+  intensities: [],
   wordCountRange: 'any',
   customWordCountOp: 'gt',
   customWordCountValue: null,

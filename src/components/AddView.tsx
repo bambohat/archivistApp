@@ -12,21 +12,30 @@ import {
   ClipboardPaste,
   Copy,
   FolderArchive,
+  Package,
 } from 'lucide-react';
 import {
-  ENDING_META,
-  GENRE_PRESETS,
   type EndingType,
   type Folder,
   type IntensityLevel,
   type Story,
+  type TaggingProfile,
 } from '../types/archive';
+import {
+  DEFAULT_CANONICAL_ENDINGS,
+  DEFAULT_CANONICAL_GENRES,
+  DEFAULT_CANONICAL_INTENSITIES,
+  endingDisplayLabel,
+  endingValueToId,
+} from '../utils/tagTaxonomy';
 import { cleanStoryText, countWords, inferTitleFromText } from '../utils/textTools';
 import { NotionImportPanel } from './NotionImportPanel';
+import { BulkZipImportPanel } from './BulkZipImportPanel';
 
 interface AddViewProps {
   folders: Folder[];
   existingStories: Story[];
+  taggingProfile?: TaggingProfile;
   sharedDraft?: { title?: string; text?: string; url?: string } | null;
   onConsumeSharedDraft?: () => void;
   onSaveStory: (payload: {
@@ -51,6 +60,7 @@ interface AddViewProps {
 export const AddView: React.FC<AddViewProps> = ({
   folders,
   existingStories,
+  taggingProfile,
   sharedDraft,
   onConsumeSharedDraft,
   onSaveStory,
@@ -62,6 +72,7 @@ export const AddView: React.FC<AddViewProps> = ({
   onOpenStory,
 }) => {
   const [mode, setMode] = useState<'url' | 'manual' | 'notion'>('manual');
+  const [bulkSource, setBulkSource] = useState<'zip' | 'notion'>('zip');
   const [step, setStep] = useState<'entry' | 'review'>('entry');
 
   // Entry fields
@@ -325,21 +336,60 @@ export const AddView: React.FC<AddViewProps> = ({
                 : 'bg-[#0a0a0c] border-[#26262a] text-zinc-200 hover:border-zinc-500'
             }`}
           >
-            <FolderArchive className="w-4 h-4 shrink-0" />
-            <span className="truncate">Notion</span>
+            <Package className="w-4 h-4 shrink-0" />
+            <span className="truncate">Bulk / ZIP</span>
           </button>
         </div>
 
-        {/* NOTION IMPORT MODE */}
+        {/* BULK / ZIP & NOTION IMPORT MODE */}
         {mode === 'notion' ? (
-          <NotionImportPanel
-            folders={folders}
-            existingStories={existingStories}
-            onCreateFolder={onCreateFolder}
-            onFinishImport={onFinishBulkImport}
-            onOpenLibrary={onOpenLibrary}
-            onNotify={onNotify}
-          />
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#121214] border border-[#26262a]">
+              <button
+                type="button"
+                onClick={() => setBulkSource('zip')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  bulkSource === 'zip'
+                    ? 'bg-[#f5b800] text-black'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5" />
+                ZIP / EPUB / TXT
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkSource('notion')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  bulkSource === 'notion'
+                    ? 'bg-[#f5b800] text-black'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <FolderArchive className="w-3.5 h-3.5" />
+                Notion Export
+              </button>
+            </div>
+            {bulkSource === 'zip' ? (
+              <BulkZipImportPanel
+                folders={folders}
+                existingStories={existingStories}
+                onCreateFolder={onCreateFolder}
+                onFinishImport={onFinishBulkImport}
+                onOpenLibrary={onOpenLibrary}
+                onNotify={onNotify}
+              />
+            ) : (
+              <NotionImportPanel
+                folders={folders}
+                existingStories={existingStories}
+                onCreateFolder={onCreateFolder}
+                onFinishImport={onFinishBulkImport}
+                onOpenLibrary={onOpenLibrary}
+                onNotify={onNotify}
+              />
+            )}
+          </div>
         ) : mode === 'url' ? (
           <div className="space-y-5 animate-fade-in">
             <div className="text-center mb-6">
@@ -640,10 +690,13 @@ export const AddView: React.FC<AddViewProps> = ({
 
             <div className="space-y-2">
               <label className="text-xs font-bold uppercase tracking-wider text-[#f5b800] block">
-                Genres
+                Genres & Themes
               </label>
               <div className="flex flex-wrap gap-2">
-                {GENRE_PRESETS.slice(0, 8).map((g) => {
+                {(taggingProfile?.canonicalGenres?.length
+                  ? taggingProfile.canonicalGenres
+                  : DEFAULT_CANONICAL_GENRES
+                ).map((g) => {
                   const active = selectedGenres.includes(g);
                   return (
                     <button
@@ -678,11 +731,17 @@ export const AddView: React.FC<AddViewProps> = ({
                   className="w-full bg-[#18181b] border border-[#2c2c31] rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#f5b800]"
                 >
                   <option value="">Unspecified</option>
-                  {(Object.keys(ENDING_META) as EndingType[]).map((key) => (
-                    <option key={key} value={key}>
-                      {ENDING_META[key].label}
-                    </option>
-                  ))}
+                  {(taggingProfile?.canonicalEndings?.length
+                    ? taggingProfile.canonicalEndings
+                    : DEFAULT_CANONICAL_ENDINGS
+                  ).map((raw) => {
+                    const id = endingValueToId(raw) || raw;
+                    return (
+                      <option key={id} value={id}>
+                        {endingDisplayLabel(raw)}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -695,9 +754,14 @@ export const AddView: React.FC<AddViewProps> = ({
                   className="w-full bg-[#18181b] border border-[#2c2c31] rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#f5b800]"
                 >
                   <option value="">Unspecified</option>
-                  <option value="Mild">Mild</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Intense">Intense</option>
+                  {(taggingProfile?.canonicalIntensities?.length
+                    ? taggingProfile.canonicalIntensities
+                    : DEFAULT_CANONICAL_INTENSITIES
+                  ).map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>

@@ -5,63 +5,110 @@ import {
   ArrowUpDown,
   FileText,
   Plus,
-  Minus,
   Lock,
   Unlock,
   Heart,
   Skull,
   CircleDot,
+  Sun,
 } from 'lucide-react';
 import {
   DEFAULT_FILTER_STATE,
-  GENRE_PRESETS,
-  TONE_PRESETS,
-  WARNING_PRESETS,
   type EndingType,
   type FilterState,
+  type IntensityLevel,
   type ReadingStatus,
+  type TaggingProfile,
 } from '../types/archive';
+import {
+  DEFAULT_CANONICAL_ENDINGS,
+  DEFAULT_CANONICAL_GENRES,
+  DEFAULT_CANONICAL_INTENSITIES,
+  endingDisplayLabel,
+  endingValueToId,
+} from '../utils/tagTaxonomy';
 
 interface FiltersDrawerProps {
   open: boolean;
   filters: FilterState;
+  taggingProfile?: TaggingProfile;
   onChange: (next: FilterState) => void;
   onClose: () => void;
 }
 
-const ENDING_OPTIONS: Array<{
-  id: EndingType;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  iconColor: string;
-}> = [
-  { id: 'permanent', label: 'Permanent', icon: Lock, iconColor: 'text-amber-400' },
-  { id: 'free', label: 'Free', icon: Unlock, iconColor: 'text-emerald-400' },
-  { id: 'hea', label: 'HEA', icon: Heart, iconColor: 'text-rose-400' },
-  { id: 'bad_end', label: 'Bad End', icon: Skull, iconColor: 'text-zinc-300' },
-  { id: 'death', label: 'Death', icon: Skull, iconColor: 'text-red-400' },
-  { id: 'open', label: 'Open', icon: CircleDot, iconColor: 'text-sky-400' },
-];
+const ENDING_ICON_MAP: Record<
+  string,
+  { icon: React.ComponentType<{ className?: string }>; iconColor: string }
+> = {
+  permanent: { icon: Lock, iconColor: 'text-amber-400' },
+  free: { icon: Unlock, iconColor: 'text-emerald-400' },
+  hea: { icon: Heart, iconColor: 'text-rose-400' },
+  bad_end: { icon: Skull, iconColor: 'text-zinc-300' },
+  death: { icon: Skull, iconColor: 'text-red-400' },
+  open: { icon: CircleDot, iconColor: 'text-sky-400' },
+};
 
-export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({ open, filters, onChange, onClose }) => {
+export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({
+  open,
+  filters,
+  taggingProfile,
+  onChange,
+  onClose,
+}) => {
   const [includeInput, setIncludeInput] = useState('');
   const [excludeInput, setExcludeInput] = useState('');
   const [customGenre, setCustomGenre] = useState('');
-  const [customTone, setCustomTone] = useState('');
   const [showAllGenres, setShowAllGenres] = useState(false);
-  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [extraGenres, setExtraGenres] = useState<string[]>([]);
-  const [extraTones, setExtraTones] = useState<string[]>([]);
 
   if (!open) return null;
 
   const toggleArr = <T,>(arr: T[], val: T): T[] =>
     arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];
 
-  const allGenres = [...GENRE_PRESETS, ...extraGenres];
-  const visibleGenres = showAllGenres ? allGenres : allGenres.slice(0, 6);
-  const visibleWarnings = showAllWarnings ? WARNING_PRESETS : WARNING_PRESETS.slice(0, 4);
-  const allTones = [...TONE_PRESETS, ...extraTones];
+  const baseGenres =
+    taggingProfile?.canonicalGenres && taggingProfile.canonicalGenres.length > 0
+      ? taggingProfile.canonicalGenres
+      : DEFAULT_CANONICAL_GENRES;
+  const allGenres = Array.from(new Set([...baseGenres, ...extraGenres, ...filters.genres]));
+  const visibleGenres = showAllGenres ? allGenres : allGenres.slice(0, 8);
+
+  const baseIntensities =
+    taggingProfile?.canonicalIntensities && taggingProfile.canonicalIntensities.length > 0
+      ? taggingProfile.canonicalIntensities
+      : DEFAULT_CANONICAL_INTENSITIES;
+  const selectedIntensities = filters.intensities || [];
+  const allIntensities = Array.from(new Set([...baseIntensities, ...selectedIntensities]));
+
+  const baseEndings =
+    taggingProfile?.canonicalEndings && taggingProfile.canonicalEndings.length > 0
+      ? taggingProfile.canonicalEndings
+      : DEFAULT_CANONICAL_ENDINGS;
+  const endingOptions = (() => {
+    const seen = new Set<string>();
+    const list: Array<{
+      id: EndingType;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      iconColor: string;
+    }> = [];
+    const pushEnding = (raw: string) => {
+      const id = (endingValueToId(raw) || raw) as EndingType;
+      const key = id.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const style = ENDING_ICON_MAP[key] || { icon: CircleDot, iconColor: 'text-sky-400' };
+      list.push({
+        id,
+        label: endingDisplayLabel(raw),
+        icon: style.icon,
+        iconColor: style.iconColor,
+      });
+    };
+    baseEndings.forEach(pushEnding);
+    filters.endingTypes.forEach(pushEnding);
+    return list;
+  })();
 
   const addIncludeTag = () => {
     const t = includeInput.trim();
@@ -87,14 +134,6 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({ open, filters, onC
     if (!allGenres.includes(g)) setExtraGenres((p) => [...p, g]);
     if (!filters.genres.includes(g)) onChange({ ...filters, genres: [...filters.genres, g] });
     setCustomGenre('');
-  };
-
-  const addCustomTone = () => {
-    const t = customTone.trim();
-    if (!t) return;
-    if (!allTones.includes(t)) setExtraTones((p) => [...p, t]);
-    if (!filters.tones.includes(t)) onChange({ ...filters, tones: [...filters.tones, t] });
-    setCustomTone('');
   };
 
   return (
@@ -313,12 +352,12 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({ open, filters, onC
                 );
               })}
             </div>
-            {allGenres.length > 6 && (
+            {allGenres.length > 8 && (
               <button
                 onClick={() => setShowAllGenres((v) => !v)}
                 className="text-xs font-medium text-[#f5b800] hover:underline mb-3 block"
               >
-                {showAllGenres ? 'Show less' : `+${allGenres.length - 6} more`}
+                {showAllGenres ? 'Show less' : `+${allGenres.length - 8} more`}
               </button>
             )}
             <div className="flex gap-2">
@@ -340,108 +379,35 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({ open, filters, onC
             </div>
           </section>
 
-          {/* Tone & Mood */}
+          {/* Intensity */}
           <section>
             <h3 className="text-xs font-bold tracking-wider uppercase text-[#f5b800] mb-3">
-              Tone & Mood
+              Intensity
             </h3>
-            <div className="flex flex-wrap gap-2 mb-3">
-              {allTones.map((tone) => {
-                const active = filters.tones.includes(tone);
+            <div className="flex flex-wrap gap-2">
+              {allIntensities.map((lvl) => {
+                const active = selectedIntensities.includes(lvl as IntensityLevel);
                 return (
                   <button
-                    key={tone}
-                    onClick={() => onChange({ ...filters, tones: toggleArr(filters.tones, tone) })}
-                    className={`px-3 py-1.5 rounded-full border text-xs font-medium transition-colors ${
+                    key={lvl}
+                    onClick={() =>
+                      onChange({
+                        ...filters,
+                        intensities: toggleArr(selectedIntensities, lvl as IntensityLevel),
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors ${
                       active
                         ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
-                        : 'bg-[#17171a] border-[#2e2e33] text-zinc-300 hover:border-zinc-500'
+                        : 'bg-[#17171a] border-[#2e2e33] text-zinc-200 hover:border-zinc-500'
                     }`}
                   >
-                    {tone}
+                    <Sun className={`w-3.5 h-3.5 ${active ? 'text-[#f5b800]' : 'text-amber-400'}`} />
+                    {lvl}
                   </button>
                 );
               })}
             </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={customTone}
-                onChange={(e) => setCustomTone(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && addCustomTone()}
-                placeholder="Add custom..."
-                className="flex-1 bg-[#18181b] border border-[#2c2c31] rounded-xl px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800]/60"
-              />
-              <button
-                onClick={addCustomTone}
-                aria-label="Add custom tone"
-                className="w-10 h-10 rounded-xl bg-[#1a1a1e] border border-[#2c2c31] text-zinc-200 hover:border-[#f5b800] flex items-center justify-center shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </div>
-          </section>
-
-          {/* Content Warnings (+ Include / - Exclude) */}
-          <section>
-            <h3 className="text-xs font-bold tracking-wider uppercase text-[#f5b800] mb-3">
-              Warnings
-            </h3>
-            <div className="space-y-2">
-              {visibleWarnings.map((w) => {
-                const inc = filters.includeWarnings.includes(w);
-                const exc = filters.excludeWarnings.includes(w);
-                return (
-                  <div key={w} className="flex items-center gap-2.5">
-                    <button
-                      onClick={() =>
-                        onChange({
-                          ...filters,
-                          includeWarnings: toggleArr(filters.includeWarnings, w),
-                          excludeWarnings: filters.excludeWarnings.filter((x) => x !== w),
-                        })
-                      }
-                      aria-label={`Include ${w}`}
-                      className={`w-7 h-7 rounded-md border flex items-center justify-center text-xs transition-colors ${
-                        inc
-                          ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
-                          : 'bg-[#17171a] border-[#2e2e33] text-zinc-400 hover:border-zinc-500'
-                      }`}
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() =>
-                        onChange({
-                          ...filters,
-                          excludeWarnings: toggleArr(filters.excludeWarnings, w),
-                          includeWarnings: filters.includeWarnings.filter((x) => x !== w),
-                        })
-                      }
-                      aria-label={`Exclude ${w}`}
-                      className={`w-7 h-7 rounded-md border flex items-center justify-center text-xs transition-colors ${
-                        exc
-                          ? 'bg-red-950/60 border-red-500 text-red-300'
-                          : 'bg-[#17171a] border-[#2e2e33] text-zinc-400 hover:border-zinc-500'
-                      }`}
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className={`text-sm ${exc ? 'line-through text-zinc-500' : 'text-zinc-200'}`}>
-                      {w}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-            {WARNING_PRESETS.length > 4 && (
-              <button
-                onClick={() => setShowAllWarnings((v) => !v)}
-                className="text-xs font-medium text-[#f5b800] hover:underline mt-2.5 block"
-              >
-                {showAllWarnings ? 'Show less' : `+${WARNING_PRESETS.length - 4} more`}
-              </button>
-            )}
           </section>
 
           {/* Ending Type */}
@@ -450,9 +416,11 @@ export const FiltersDrawer: React.FC<FiltersDrawerProps> = ({ open, filters, onC
               Ending Type
             </h3>
             <div className="flex flex-wrap gap-2">
-              {ENDING_OPTIONS.map((opt) => {
+              {endingOptions.map((opt) => {
                 const Icon = opt.icon;
-                const active = filters.endingTypes.includes(opt.id);
+                const active = filters.endingTypes.some(
+                  (e) => (endingValueToId(e) || e).toLowerCase() === opt.id.toLowerCase()
+                );
                 return (
                   <button
                     key={opt.id}

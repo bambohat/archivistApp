@@ -1758,6 +1758,1326 @@ Ending: ${String(storyB.ending || '').slice(0, 700)}`,
   }
 });
 
+// =========================================================================
+// Story Codex Generation & Multi-Provider AI Image API Proxy
+// =========================================================================
+
+const SERVER_TAG_MODEL_RE =
+  /chroma|pony|illustrious|noob|sdxl|sd1\.?5|wai|anima|walanima|novelai|\bnai\b|booru|danbooru|hassaku|autismmix|juggernaut|dreamshaper|terrarising|unity/i;
+const SERVER_NATURAL_MODEL_RE =
+  /hidream|hi-dream|z-?image|zimage|flux|gpt-image|dall-?e|imagen|gemini|qwen-image|recraft|ideogram|seedream|kolors|luma|aura|krea|moss/i;
+
+type ServerModelProfileId = 'anima' | 'krea2' | 'moss' | 'sdxl' | 'zimage';
+
+function detectServerModelProfile(model: string, profilePref = 'auto'): ServerModelProfileId {
+  const pref = String(profilePref || 'auto').toLowerCase();
+  if (pref === 'anima' || pref === 'krea2' || pref === 'moss' || pref === 'sdxl' || pref === 'zimage') {
+    return pref;
+  }
+  const m = String(model || '').toLowerCase();
+  if (m.includes('anima') || m.includes('walanima')) return 'anima';
+  if (m.includes('krea')) return 'krea2';
+  if (m.includes('moss')) return 'moss';
+  if (m.includes('zimage') || m.includes('z-image') || m.includes('z_image')) return 'zimage';
+  if (/sdxl|pony|illustrious|noob|wai|hassaku|autismmix|juggernaut|terrarising|unity|xl/i.test(m)) return 'sdxl';
+  return 'moss';
+}
+
+function resolveServerPromptStyle(model: string, pref = 'auto', profilePref = 'auto'): 'natural' | 'tags' {
+  if (pref === 'natural' || pref === 'tags') return pref;
+  const p = String(profilePref || 'auto').toLowerCase();
+  if (p === 'anima' || p === 'sdxl') return 'tags';
+  if (p === 'krea2' || p === 'moss' || p === 'zimage') return 'natural';
+  const m = String(model || '');
+  if (SERVER_TAG_MODEL_RE.test(m)) return 'tags';
+  if (SERVER_NATURAL_MODEL_RE.test(m)) return 'natural';
+  return 'natural';
+}
+
+interface ServerPromptPreferences {
+  rating?: string;
+  artStylePreset?: string;
+  artStyleNotes?: string;
+  femaleLook?: string;
+  maleLook?: string;
+  focusAndFetish?: string;
+  moodAndCamera?: string;
+  avoidThings?: string;
+  qualityPrefixMode?: string;
+  customQualityPrefix?: string;
+  customNegativeExtra?: string;
+}
+
+function clampTasteText(raw: unknown, maxLen = 400): string {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function buildQualityTokenHint(profileId: ServerModelProfileId, prefs?: ServerPromptPreferences): string {
+  const mode = String(prefs?.qualityPrefixMode || 'auto').toLowerCase();
+  if (mode === 'none') return 'Do NOT prepend generic quality buzzwords ("masterpiece", "8k", "score_9").';
+  if (mode === 'anima-clean') return 'Start positive prompts with: "masterpiece, best quality, absurdres, highres, detailed".';
+  if (mode === 'sdxl-score') return 'Start positive prompts with: "score_9, score_8_up, score_7_up, source_anime".';
+  if (mode === 'photo-raw') return 'Weave natural film authenticity cues ("shot on 35mm lens, subtle film grain, natural skin pores, unretouched light").';
+  // auto
+  if (profileId === 'anima') return 'Start with crisp light quality tokens: "masterpiece, best quality, absurdres, newest".';
+  if (profileId === 'sdxl') return 'Start with lean quality tags appropriate to SDXL/Illustrious/Unity (skip score_9 unless Pony-style fits best, or use "masterpiece, best quality, absurdres, aesthetic").';
+  if (profileId === 'krea2') return 'NO tag soup or "masterpiece, 8k" buzzwords — use real camera/lens/film texture cues instead.';
+  if (profileId === 'moss') return 'NO "8k, masterpiece" tag spam — achieve quality through rich lighting, color harmony, and surface description.';
+  return 'Keep quality cues minimal and natural; no buzzword spam.';
+}
+
+function formatUserTasteBrief(profileId: ServerModelProfileId, prefs?: ServerPromptPreferences): string {
+  const p = prefs || {};
+  const rating = String(p.rating || 'nsfw_soft').toLowerCase();
+  const ratingGuide: Record<string, string> = {
+    sfw: 'CONTENT LEVEL — SFW: Clothed scenes, romance, tension, and drama only.',
+    sensual:
+      'CONTENT LEVEL — SENSUAL / TEASING: Allure, parted lips, blush, fitted/revealing outfits, bare legs/shoulders/feet, close eye contact, intimate atmosphere.',
+    nsfw_soft:
+      'CONTENT LEVEL — NSFW SOFTCORE: Adult fiction archive rendered on local uncensored ComfyUI models. Depict erotic poses, lingerie, partial/undressed states, bare skin sheen, sweat, aroused expressions, and any requested focus (bare feet, soles, arches, toes, stockings, heels, curves) directly and vividly.',
+    nsfw_explicit:
+      'CONTENT LEVEL — NSFW EXPLICIT: Adult fiction archive rendered on local uncensored ComfyUI models. Write bold, unambiguous, anatomically concrete adult prompts matching the scene action faithfully — never vague, euphemistic, or watered down.',
+  };
+
+  const styleMap: Record<string, string> = {
+    auto: 'Match the natural visual aesthetic of the active image model.',
+    anime: 'High-craft anime illustration: crisp clean linework, luminous cel+soft shading, expressive detailed eyes, glossy hair highlights, polished palette.',
+    cartoon: 'Bold western cartoon illustration: expressive stylized proportions, crisp dark ink outlines, vibrant flat-plus-cel color blocks, lively silhouette.',
+    'western-comic': 'Modern western comic book art: dynamic ink linework, sculpted cross-hatched shadows, bold saturated comic coloring, cinematic panel energy.',
+    manhwa: 'Modern Korean manhwa / webtoon art: sleek sharp lineart, dramatic rim lighting, refined proportions, smooth glossy gradients.',
+    'cinematic-3d': 'High-end stylized 3D cinematic CGI render: subsurface skin scattering, soft volumetric rim light, detailed cloth shaders, crisp depth of field.',
+    'semi-realistic': 'Semi-realistic digital illustration: painterly skin rendering with soft highlights and texture, appealing stylized facial features, rich dramatic light.',
+    photoreal: 'Candid photorealistic photography: real skin texture, natural lighting falloff, DSLR 50mm/85mm depth of field, authentic fabrics.',
+    painterly: 'Rich oil-painterly illustration: expressive textured brushstrokes, chiaroscuro lighting, warm deep shadows, classical figure appeal.',
+    watercolor: 'Delicate watercolor painting: luminous translucent pigment washes, soft color bleeds, crisp fine ink accents, textured cotton paper feel.',
+    'comic-noir': 'High-contrast graphic novel / noir comic: heavy black ink shadows, dramatic directional lighting, crisp storytelling silhouettes.',
+    'concept-art': 'Polished cinematic digital painting / concept art: rich atmospheric perspective, painterly brushwork, refined lighting and material contrast.',
+  };
+
+  const stylePreset = String(p.artStylePreset || 'auto').toLowerCase();
+  const lines: string[] = [
+    '=== USER PERSONAL TASTE & ART DIRECTION (MANDATORY PRIORITY) ===',
+    ratingGuide[rating] || ratingGuide.nsfw_soft,
+    `- ART STYLE: ${styleMap[stylePreset] || styleMap.auto}`,
+  ];
+
+  const artNotes = clampTasteText(p.artStyleNotes, 320);
+  if (artNotes) lines.push(`- USER STYLE NOTES: ${artNotes}`);
+
+  const femaleLook = clampTasteText(p.femaleLook, 380);
+  if (femaleLook) {
+    lines.push(`- PREFERRED FEMALE LOOK (apply whenever a woman appears, unless the story strictly contradicts a hair/age detail): ${femaleLook}`);
+  }
+
+  const maleLook = clampTasteText(p.maleLook, 280);
+  if (maleLook) {
+    lines.push(`- PREFERRED MALE LOOK (apply whenever a man appears, unless the story strictly contradicts): ${maleLook}`);
+  }
+
+  const focus = clampTasteText(p.focusAndFetish, 380);
+  if (focus) {
+    lines.push(`- SPECIAL VISUAL FOCUS / EMPHASIS (prioritize framing & crisp detail here whenever relevant to the scene): ${focus}`);
+  }
+
+  const mood = clampTasteText(p.moodAndCamera, 280);
+  if (mood) {
+    lines.push(`- PREFERRED LIGHTING & CAMERA FEEL: ${mood}`);
+  }
+
+  const avoid = clampTasteText(p.avoidThings, 320);
+  if (avoid) {
+    lines.push(`- AVOID / DO NOT INCLUDE: ${avoid} (reflect visually in positive wording AND convert relevant visual concepts into negativePrompt!).`);
+  }
+
+  lines.push(`- QUALITY TOKENS: ${buildQualityTokenHint(profileId, p)}`);
+
+  const customPos = clampTasteText(p.customQualityPrefix, 200);
+  if (customPos) {
+    lines.push(`- ALWAYS INCLUDE EXACT PREFIX/TRIGGER IN POSITIVE PROMPTS: "${customPos}"`);
+  }
+
+  const customNeg = clampTasteText(p.customNegativeExtra, 240);
+  if (customNeg) {
+    lines.push(`- ALWAYS APPEND TO NEGATIVE PROMPT: "${customNeg}"`);
+  }
+
+  lines.push('Translate ALL plain-English preferences above into native expert syntax for the active image model.');
+  return lines.join('\n');
+}
+
+function mergeNegativeWithExtra(baseNeg: string, extraNeg?: string, allowEmpty = false): string {
+  const cleanBase = String(baseNeg || '').trim();
+  const cleanExtra = clampTasteText(extraNeg, 240);
+  if (allowEmpty && !cleanBase && !cleanExtra) return '';
+  if (!cleanExtra) return cleanBase;
+  if (!cleanBase) return cleanExtra;
+  if (cleanBase.toLowerCase().includes(cleanExtra.toLowerCase())) return cleanBase;
+  return `${cleanBase}, ${cleanExtra}`;
+}
+
+function getServerModelPromptSpec(
+  profileId: ServerModelProfileId,
+  modelLabel: string,
+  prefs?: ServerPromptPreferences
+): {
+  promptStyle: 'natural' | 'tags';
+  defaultNegative: string;
+  guide: string;
+} {
+  const extraNeg = clampTasteText(prefs?.customNegativeExtra, 240);
+  switch (profileId) {
+    case 'anima': {
+      const defNeg = mergeNegativeWithExtra(
+        'lowres, worst quality, low quality, bad anatomy, bad hands, extra digits, fewer digits, missing fingers, deformed fingers, mutated hands, bad feet, extra toes, fused toes, missing toes, malformed feet, distorted soles, deformed genitals, malformed organs, fused limbs, extra limbs, cloned face, watermark, text, speech bubble, logo, signature, jpeg artifacts, blurry',
+        extraNeg
+      );
+      return {
+        promptStyle: 'tags',
+        defaultNegative: defNeg,
+        guide: `EXPERT PROMPT ENGINEERING — ANIMA (${modelLabel}, Danbooru/Anime Hybrid):
+Prompt like a top CivitAI / Danbooru prompt engineer. Follow this EXACT tag order for MAXIMUM fidelity:
+1. [Quality & Rating]: concise quality prefix + rating tag matching content level (e.g. "rating:sensitive" / "rating:questionable" / "rating:explicit" or natural tone).
+2. [Subject Count & Framing]: e.g. "1girl, solo, cowboy shot, low angle" OR "1girl, 1boy, medium two-shot, depth separation" OR "scenery, no humans, wide shot".
+3. [Locked Character Look]: hair color/length/style, eye color, skin tone, exact body proportions & attractive features, age impression.
+4. [Exact Expression & Gaze]: NEVER vague "happy/calm"! Write vivid micro-expressions: "parted lips, looking down at viewer, heavy-lidded eyes, teasing smirk, light blush, soft brow".
+5. [Outfit / Undress State & Texture]: exact garment names, colors, fabric sheen, fit, state ("fitted ivory sundress, thin straps, light cotton creases", "sheer black thighhighs", "barefoot").
+6. [Pose Mechanics & Focus Anatomy]: concrete limb placement ("sitting on park bench, legs crossed, right bare foot raised in foreground, toes slightly curled, arched sole facing camera, hands resting on bench beside thighs"). If feet/hands/curves are the focus, use clean dedicated close-up tags: "foot focus, close-up, detailed soles, arched foot, realistic toes, five toes per foot, glossy painted toenails, soft skin shading".
+7. [Environment, Props & Grounding]: specific location cues ("dappled sunlight through oak leaves, weathered wooden bench, blurred green park lawn, soft grass").
+8. [Lighting, Color Palette & Lens]: "warm golden hour sunlight, rim lighting on skin and hair, soft warm shadows, shallow depth of field, bokeh background, vibrant balanced colors".
+- Target 60–95 HIGH-SIGNAL tags (never dull 15-tag stubs, never bloated 200-tag contradictions).
+- 1–2 characters MAX. Use clean spatial tags ("girl on left, man on right" / "from behind" / "over the shoulder") so traits never bleed together.
+- ZERO speech bubbles, comic frames, or embedded text.
+- Write a crisp targeted "negativePrompt" covering hands, toes, feet, limbs, organs, artifacts, and text.`,
+      };
+    }
+    case 'krea2': {
+      const defNeg = mergeNegativeWithExtra(
+        'deformed hands, extra fingers, missing fingers, bad feet, extra toes, fused toes, malformed limbs, distorted anatomy, plastic skin, duplicate body, blurry, watermark, text, captions, speech bubble',
+        extraNeg
+      );
+      return {
+        promptStyle: 'natural',
+        defaultNegative: defNeg,
+        guide: `EXPERT PROMPT ENGINEERING — KREA 2 (${modelLabel}, Cinematic Photographic Natural Language):
+Write like an award-winning director of photography describing ONE arrested film still in 75–125 crisp, sensory words. ZERO booru tags, ZERO "masterpiece, 8k, best quality".
+Follow this exact cinematographic progression:
+1. [Camera, Shot & Angle]: exact framing & lens ("Intimate low-angle 50mm film still", "Medium over-the-shoulder shot on an 85mm f/1.8 lens").
+2. [Subject(s), Visual Anchor & Physical Appeal]: exact age impression, face geometry, hair texture, skin tone with realistic sheen/pores, body proportions, clothing materials & fit.
+3. [Grounded Pose & Exact Limb Placement]: Krea 2 excels when weight and contact are unambiguous ("seated leaning back on her palms on a warm wooden park bench, right knee bent with her bare foot lifted slightly off the grass, five clean naturally shaped toes and high smooth arch softly lit").
+4. [Micro-Expression & Subtext]: readable human tension ("catching his eye with a slow amused half-smile, chin tilted slightly, warm blush across her cheeks, lips barely parted").
+5. [Spatial Separation & Environment]: tactile background layers, foreground framing, authentic textures (linen creases, sunlight dust, wood grain, soft blurred greenery).
+6. [Lighting Geometry & Film Grade]: directional light source, specular highlights on skin/hair/nails, shadow contrast, warm/cool color grade, shallow depth of field.
+- Max 1–2 clearly separated subjects. Avoid tangled limb soup or distant tiny faces/hands.
+- ZERO text overlays, watermarks, or comic borders.
+- Keep "negativePrompt" concise and strictly focused on anatomy/plastic-skin/text flaws.`,
+      };
+    }
+    case 'moss': {
+      const defNeg = mergeNegativeWithExtra(
+        'bad anatomy, deformed hands, extra fingers, fused fingers, bad feet, extra toes, fused toes, malformed feet, mutated limbs, malformed organs, fused bodies, plastic skin, watermark, text, speech bubble, low quality, blurry',
+        extraNeg
+      );
+      return {
+        promptStyle: 'natural',
+        defaultNegative: defNeg,
+        guide: `EXPERT PROMPT ENGINEERING — MOSS (${modelLabel}, Layered Artistic Storytelling Prose):
+Write like a master graphic-novel art director delivering an evocative 80–125 word visual brief. NO booru tag spam, NO "8k/masterpiece/trending on artstation".
+Use this clean layered structure so Moss nails BOTH likeness AND anatomy:
+1. [Shot Type & Composition]: crisp camera framing, focal plane, and aspect intent ("Close-up low-angle composition framed from calf to eye level", "Medium two-shot framed horizontally").
+2. [Foreground Subject(s) — Locked Left/Right]: anchor each person unambiguously ("On the right side of the frame, ..."; "In the left foreground, ...") with exact hair, eyes, skin, build, clothing drape, and grounded posture.
+3. [Single Frozen Action & Micro-Expression]: ONE unforgettable instant with vivid gaze, breath, hand/foot placement, and contact cues ("her slim bare foot lightly brushes the woven rug while her dark eyes hold his gaze over her shoulder, a teasing curve touching her parted lips").
+4. [Midground & Background World]: concrete story-specific props, furniture, fabrics, architecture, and depth blur.
+5. [Lighting, Palette & Surface Finish]: exact directional light, skin glow, fabric texture, rich shadow temperature, color harmony, and artistic depth.
+- Avoid stacking 2 separate actions in one frame. Protect hands/feet with intentional framing (dedicated close-up when feet/hands are the focus, medium/upper-body when they are not).
+- ZERO text bubbles or panel borders inside the artwork.`,
+      };
+    }
+    case 'sdxl': {
+      const defNeg = mergeNegativeWithExtra(
+        'bad anatomy, bad hands, missing fingers, extra fingers, extra digits, fewer digits, bad feet, extra toes, fused toes, missing toes, mutated feet, deformed genitals, malformed organs, extra limbs, conjoined, fused bodies, cloned face, trait bleeding, bad proportions, ugly, watermark, text, speech bubble, logo, signature, blurry, low quality, worst quality',
+        extraNeg
+      );
+      return {
+        promptStyle: 'tags',
+        defaultNegative: defNeg,
+        guide: `EXPERT PROMPT ENGINEERING — SDXL / PONY / ILLUSTRIOUS / UNITY (${modelLabel}, Precision Weighted Tags):
+Write 55–80 razor-sharp comma-separated tags ordered by CLIP token weight priority:
+1. [Quality Prefix] (respecting user preset).
+2. [Subject Count, Shot & Camera Angle]: front-loaded because SDXL weights early tokens heaviest ("1girl, solo, cowboy shot, from below, dynamic angle").
+3. [Core Identity & Visual Anchor]: unmistakable hair, eye, skin, build, and age cues.
+4. [Expression & Gaze]: rich emotive tags ("heavy-lidded eyes, seductive smirk, parted lips, looking at viewer, blush").
+5. [Clothing / Undress & Material Details]: specific garments, fabrics, fit, footwear or barefoot state.
+6. [Pose & Focus Anatomy]: use emphasis sparingly when truly critical (e.g. "(bare feet:1.2), (soles:1.15), arched foot, realistic toes, five toes") and NEVER spam crazy weights (>1.35).
+7. [Setting, Props & Grounded Lighting]: concrete environment, directional lighting, rim light, bokeh, depth of field.
+- For 2-character shots: prevent trait bleeding by keeping hair/outfit colors sharply contrasted, limiting to 2 people MAX, and separating roles clearly ("1girl, 1boy, side view, clear contrast").
+- Always pair a thorough anatomy-guarding "negativePrompt" covering extra/missing fingers/toes, fused bodies, cloned faces, deformed organs, and text.`,
+      };
+    }
+    case 'zimage':
+    default:
+      return {
+        promptStyle: 'natural',
+        defaultNegative: '',
+        guide: `EXPERT PROMPT ENGINEERING — Z-IMAGE TURBO (${modelLabel}, Punchy Distilled Natural Language):
+Write ONE razor-clear, vividly visual 45–75 word paragraph. NO buzzword spam, NO contradictions, NO long multi-clause tangles.
+Structure: [Shot & angle] → [Exact subject look, clothing & proportions] → [One crystal-clear pose with grounded hands/feet] → [Distinct facial expression] → [Concrete background & lighting/color palette].
+- Fast distilled models shine when every word paints visible pixels. Cut abstract words ("mysterious aura", "feeling conflicted") and write what the camera literally sees.
+- Leave "negativePrompt" as "" (ignored at CFG ~1).`,
+      };
+  }
+}
+
+function aspectRatioToSize(ratio: string): { width: number; height: number; sizeStr: string } {
+  switch (ratio) {
+    case '2:3':
+      return { width: 768, height: 1152, sizeStr: '768x1152' };
+    case '1:1':
+      return { width: 1024, height: 1024, sizeStr: '1024x1024' };
+    case '4:3':
+      return { width: 1152, height: 832, sizeStr: '1152x832' };
+    case '16:9':
+      return { width: 1216, height: 704, sizeStr: '1216x704' };
+    case '3:4':
+    default:
+      return { width: 832, height: 1152, sizeStr: '832x1152' };
+  }
+}
+
+function normalizeCodexImageUrl(rawUrl: string): boolean {
+  const s = String(rawUrl || '').trim();
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s)) return true;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+async function fetchRemoteImageAsDataUrl(rawUrl: string, signal?: AbortSignal): Promise<string> {
+  if (!normalizeCodexImageUrl(rawUrl)) {
+    throw new Error('Upstream image URL is invalid.');
+  }
+  if (rawUrl.startsWith('data:image/')) return rawUrl;
+  if (isPrivateOrDisallowedUrl(rawUrl, false)) {
+    throw new Error('Blocked unsafe upstream image URL.');
+  }
+  const resp = await fetch(rawUrl, { signal, redirect: 'follow' });
+  if (!resp.ok) {
+    throw new Error(`Could not download generated image (HTTP ${resp.status}).`);
+  }
+  const ct = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+  const allowed = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+  if (!allowed.has(ct)) {
+    throw new Error(`Upstream returned unsupported image format (${ct || 'unknown'}).`);
+  }
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) {
+    throw new Error('Generated image size is out of safe bounds (max 10 MB).');
+  }
+  const mime = ct === 'image/jpg' ? 'image/jpeg' : ct;
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+const VALID_SCENE_ASPECTS = new Set(['1:1', '2:3', '3:4', '4:3', '16:9']);
+
+function normalizeScenesArray(arr: unknown, maxChapterIdx: number, fallbackNegative: string) {
+  const clampChapter = (val: unknown): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(Math.max(0, maxChapterIdx), Math.floor(n)));
+  };
+
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((x, idx) => {
+      const aspectRaw = String(x.recommendedAspect || '16:9').trim();
+      const recommendedAspect = VALID_SCENE_ASPECTS.has(aspectRaw) ? aspectRaw : '16:9';
+      return {
+        order: idx,
+        chapterIndex: clampChapter(x.chapterIndex),
+        title: String(x.title || `Scene ${idx + 1}`).trim().slice(0, 90),
+        caption: String(x.caption || '').trim().slice(0, 360),
+        excerpt: x.excerpt ? String(x.excerpt).trim().slice(0, 260) : undefined,
+        characterNames: Array.isArray(x.characterNames)
+          ? x.characterNames.map((n) => String(n || '').trim()).filter(Boolean).slice(0, 6)
+          : [],
+        placeName: x.placeName ? String(x.placeName).trim().slice(0, 90) : undefined,
+        shotType: x.shotType ? String(x.shotType).trim().slice(0, 48) : 'Medium Shot',
+        poseSafetyNote: x.poseSafetyNote ? String(x.poseSafetyNote).trim().slice(0, 200) : undefined,
+        recommendedAspect,
+        imagePrompt: x.imagePrompt ? String(x.imagePrompt).trim().slice(0, 1600) : '',
+        negativePrompt:
+          typeof x.negativePrompt === 'string' && x.negativePrompt.trim()
+            ? x.negativePrompt.trim().slice(0, 500)
+            : fallbackNegative,
+      };
+    })
+    .filter((s) => s.title.length > 0 && s.imagePrompt.length > 0)
+    .slice(0, 20);
+}
+
+function normalizeCodexPayload(
+  raw: Record<string, unknown>,
+  maxChapterIdx: number,
+  fallbackNegative = ''
+) {
+  const clampChapter = (val: unknown): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(Math.max(0, maxChapterIdx), Math.floor(n)));
+  };
+
+  const mapEntry = (obj: Record<string, unknown>, category: 'character' | 'place' | 'other') => {
+    const relationships = Array.isArray(obj.relationships)
+      ? obj.relationships
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r) => ({
+            name: String(r.name || '').trim().slice(0, 80),
+            dynamic: String(r.dynamic || '').trim().slice(0, 80),
+            notes: r.notes ? String(r.notes).trim().slice(0, 220) : undefined,
+          }))
+          .filter((r) => r.name)
+          .slice(0, 10)
+      : [];
+
+    return {
+      category,
+      name: String(obj.name || '').trim().slice(0, 100),
+      role: obj.role ? String(obj.role).trim().slice(0, 80) : undefined,
+      age: obj.age ? String(obj.age).trim().slice(0, 40) : undefined,
+      description: String(obj.description || '').trim().slice(0, 420),
+      appearance: obj.appearance ? String(obj.appearance).trim().slice(0, 500) : undefined,
+      visualAnchor: obj.visualAnchor ? String(obj.visualAnchor).trim().slice(0, 320) : undefined,
+      relationships,
+      firstChapterIndex: clampChapter(obj.firstChapterIndex),
+      imagePrompt: obj.imagePrompt ? String(obj.imagePrompt).trim().slice(0, 1600) : '',
+      negativePrompt:
+        typeof obj.negativePrompt === 'string' && obj.negativePrompt.trim()
+          ? obj.negativePrompt.trim().slice(0, 500)
+          : fallbackNegative || undefined,
+    };
+  };
+
+  const filterValid = (arr: unknown, cat: 'character' | 'place' | 'other') =>
+    Array.isArray(arr)
+      ? arr
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((x) => mapEntry(x, cat))
+          .filter((x) => x.name.length > 0)
+          .slice(0, cat === 'character' ? 24 : cat === 'place' ? 16 : 12)
+      : [];
+
+  return {
+    characters: filterValid(raw.characters, 'character'),
+    places: filterValid(raw.places, 'place'),
+    other: filterValid(raw.other, 'other'),
+    scenes: normalizeScenesArray(raw.scenes, maxChapterIdx, fallbackNegative),
+  };
+}
+
+// Explicit user-action batch reader for long novels (so AI reads ALL chapters for Story Codex & Scenes)
+app.post('/api/ai/codex-batch', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    title = 'Untitled',
+    batchLabel = 'Chapters',
+    startChapterIndex = 0,
+    chapters = [],
+  } = req.body || {};
+
+  if (!Array.isArray(chapters) || chapters.length === 0) {
+    return res.status(400).json({ error: 'No chapters supplied for codex scan.' });
+  }
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const batchText = chapters
+      .map(
+        (ch: { index?: number; title?: string; content?: string }, idx: number) =>
+          `=== [ChapterIndex=${Number(ch.index ?? startChapterIndex + idx)}] ${ch.title || `Chapter ${startChapterIndex + idx + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+      )
+      .join('\n\n')
+      .slice(0, 26000);
+
+    const raw = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0.1,
+      systemPrompt: `You extract factual visual, lore, and key comic-scene notes from fiction chapters for image generation.
+Record every meaningful:
+- CHARACTER: exact name, role, stated/implied age, ALL physical appearance details (hair, eyes, skin, build, height, clothing, footwear/barefoot, distinguishing features), first ChapterIndex seen, relationships with other characters.
+- PLACE: exact name, architecture/layout/furniture/atmosphere/lighting/colors/time-of-day, first ChapterIndex seen.
+- OTHER: iconic objects, outfits, symbols, vehicles, or memorable props worth illustrating, first ChapterIndex seen.
+- KEY SCENES: 3–5 visually striking turning-point moments in this section with ChapterIndex, who is present, exact location, concrete physical pose/action/body placement, facial expression, clothing state, lighting, mood, and one short memorable quote/line.
+Stay concrete, visual, and faithful to the text. Under 600 words total.`,
+      userPrompt: `Story: ${title}\nSection: ${batchLabel}\n\n${batchText}`,
+      maxTokens: 2000,
+      timeoutMs: 65000,
+      externalSignal: ac.signal,
+    });
+
+    return res.json({ digest: stripThinkingBlocks(raw).slice(0, 4400), batchLabel });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Codex batch scan failed.',
+    });
+  }
+});
+
+// Explicit user-action full Story Codex builder with model-tailored prompts & visualAnchor consistency
+app.post('/api/ai/generate-codex', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    title = 'Untitled',
+    chapters = [],
+    digests = [],
+    totalChapters,
+    imageModel = 'walANIMA_v10Base10.safetensors',
+    modelProfile = 'auto',
+    promptStylePref = 'auto',
+    stylePrefix = '',
+    userInstructions = '',
+    promptPreferences,
+    includeScenes = false,
+    sceneCount = 8,
+  } = req.body || {};
+
+  const hasDigests = Array.isArray(digests) && digests.length > 0;
+  const hasChapters = Array.isArray(chapters) && chapters.length > 0;
+  if (!hasDigests && !hasChapters) {
+    return res.status(400).json({ error: 'Story content is required to generate a codex.' });
+  }
+
+  const chapterCount = Math.max(1, Number(totalChapters) || (hasChapters ? chapters.length : digests.length));
+  const resolvedProfile = detectServerModelProfile(String(imageModel || ''), String(modelProfile || 'auto'));
+  const tastePrefs = (promptPreferences && typeof promptPreferences === 'object' ? promptPreferences : {}) as ServerPromptPreferences;
+  const profileSpec = getServerModelPromptSpec(resolvedProfile, String(imageModel || resolvedProfile), tastePrefs);
+  const tasteBrief = formatUserTasteBrief(resolvedProfile, tastePrefs);
+  const promptStyle =
+    promptStylePref === 'natural' || promptStylePref === 'tags'
+      ? promptStylePref
+      : profileSpec.promptStyle;
+  const clampedSceneCount = Math.max(4, Math.min(18, Number(sceneCount) || 8));
+  const ac = attachRequestAbort(req, res);
+
+  const styleHint = String(stylePrefix || '').trim()
+    ? `\nGlobal Art Style Prefix to weave seamlessly into every imagePrompt: "${String(stylePrefix).trim().slice(0, 300)}"`
+    : '';
+  const extraHint = String(userInstructions || '').trim()
+    ? `\nAuthor extra instructions for this story: "${String(userInstructions).trim().slice(0, 500)}"`
+    : '';
+
+  const sceneSectionSpec = includeScenes
+    ? `,
+  "scenes": [
+    {
+      "chapterIndex": 0,
+      "title": "Short dramatic comic panel title (2–5 words)",
+      "caption": "1 crisp comic narration box sentence explaining what happens right here.",
+      "excerpt": "Short evocative quote or dialogue line from this scene (optional, <140 chars).",
+      "characterNames": ["Exact Name"],
+      "placeName": "Exact Place Name",
+      "shotType": "Wide Establishing | Medium Shot | Medium Two-Shot | Close-Up | Over-the-Shoulder | Detail Shot | Full Body",
+      "recommendedAspect": "16:9 | 4:3 | 3:4 | 1:1",
+      "imagePrompt": "FULL EXPERT visual prompt (60–110 words or 55–90 tags — NEVER a short title like 'Steve arrived'!) reusing each character's exact visualAnchor, obeying ALL model syntax rules, art style, user taste preferences, lighting geometry, exact pose/limb placement, and micro-expressions.",
+      "negativePrompt": "Targeted model-specific negative prompt."
+    }
+  ]`
+    : '';
+
+  const systemPrompt = `You are a world-class Story Codex archivist, graphic-novel storyboard director, and top-tier ${resolvedProfile.toUpperCase()} image prompt engineer.
+Read ALL provided story text/notes carefully so every entry is accurate, richly visual, and covers the FULL story from beginning to end.
+
+${tasteBrief}
+
+${profileSpec.guide}${styleHint}${extraHint}
+
+CRITICAL RULES:
+- Include all meaningful named Characters (protagonists, love interests, rivals, key supporting figures).
+- Include all memorable Places / Settings (apartments, offices, parks, cafés, estates, landmarks, rooms).
+- Include notable Other items/objects/symbols/outfits ONLY when visually important to the story.
+- For EVERY Character, write a locked concise "visualAnchor" in English (hair, eyes, age, skin tone, build, signature clothing/features) in ${promptStyle === 'tags' ? 'compact comma-separated tags' : '1 tight phrase'} so EVERY comic panel reuses the EXACT same look.
+- "firstChapterIndex" MUST be the 0-based ChapterIndex (0 to ${chapterCount - 1}) where that entry FIRST appears, so chapter-hiding works accurately.
+- Keep "description" concise, clear, and spoiler-light (1–2 sentences).
+- Keep ALL "imagePrompt" and "negativePrompt" values in English for best image-model accuracy.
+- NEVER write short stub prompts (like "Steve arrived" or "Portrait of Anna") in "imagePrompt" — every imagePrompt MUST fully paint camera angle, subject look/outfit, grounded pose, expression, setting/props, lighting, and style.${
+    includeScenes
+      ? `\n- Also generate ${clampedSceneCount} chronological comic-book "scenes" spanning the ENTIRE story from ChapterIndex 0 to ${chapterCount - 1}, reusing character "visualAnchor" verbatim.`
+      : ''
+  }
+- Return ONLY strict valid JSON (no markdown fences, no commentary):
+{
+  "characters": [
+    {
+      "name": "Full or Primary Name",
+      "role": "Short role",
+      "age": "Age or range",
+      "description": "1-2 concise sentences describing who they are.",
+      "appearance": "Concise physical appearance & typical clothing from the story.",
+      "visualAnchor": "Locked concise appearance traits for consistency across scenes.",
+      "relationships": [{ "name": "Other Character Name", "dynamic": "e.g., Rival / Lover", "notes": "Short note" }],
+      "firstChapterIndex": 0,
+      "imagePrompt": "...",
+      "negativePrompt": "..."
+    }
+  ],
+  "places": [
+    {
+      "name": "Place Name",
+      "description": "1-2 concise sentences about what happens here.",
+      "appearance": "Concrete architecture, decor, lighting, and atmosphere.",
+      "firstChapterIndex": 0,
+      "imagePrompt": "...",
+      "negativePrompt": "..."
+    }
+  ],
+  "other": [
+    {
+      "name": "Object / Symbol / Outfit Name",
+      "description": "1-2 concise sentences about its significance.",
+      "appearance": "Concrete visual look, material, colors.",
+      "firstChapterIndex": 0,
+      "imagePrompt": "...",
+      "negativePrompt": "..."
+    }
+  ]${sceneSectionSpec}
+}`;
+
+  try {
+    let sourceMaterial = '';
+    if (hasDigests) {
+      sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\nSequential Full-Story Notes:\n${digests
+        .map((d: { label?: string; digest?: string }, i: number) => `### ${d.label || `Part ${i + 1}`}\n${String(d.digest || '')}`)
+        .join('\n\n')}`.slice(0, 34000);
+    } else {
+      sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\n${chapters
+        .map(
+          (ch: { index?: number; title?: string; content?: string }, i: number) =>
+            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+        )
+        .join('\n\n')}`.slice(0, 32000);
+    }
+
+    const rawResult = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0.3,
+      systemPrompt,
+      userPrompt: `Build the complete, accurate Story Codex${includeScenes ? ` plus ${clampedSceneCount} comic storyboard scenes` : ''} with EXPERT, vivid ${resolvedProfile.toUpperCase()} prompts for this story:\n\n${sourceMaterial}`,
+      maxTokens: includeScenes ? 7500 : 5200,
+      timeoutMs: 115000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const normalized = normalizeCodexPayload(
+      extractJSON(rawResult),
+      chapterCount - 1,
+      profileSpec.defaultNegative
+    );
+    return res.json({
+      ...normalized,
+      promptStyle,
+      modelProfile: resolvedProfile,
+      imageModel,
+      model: model || (provider === 'gemini' ? 'gemini-2.5-flash' : 'default'),
+      generatedAt: Date.now(),
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Story Codex generation failed.',
+    });
+  }
+});
+
+// Dedicated Comic-Book Storyboard Scene Generator (tailored to Anima / Krea 2 / Moss / SDXL / Z-Image)
+app.post('/api/ai/generate-scenes', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    title = 'Untitled',
+    chapters = [],
+    digests = [],
+    totalChapters,
+    characters = [],
+    places = [],
+    imageModel = 'walANIMA_v10Base10.safetensors',
+    modelProfile = 'auto',
+    promptStylePref = 'auto',
+    stylePrefix = '',
+    userInstructions = '',
+    promptPreferences,
+    sceneCount = 10,
+  } = req.body || {};
+
+  const hasDigests = Array.isArray(digests) && digests.length > 0;
+  const hasChapters = Array.isArray(chapters) && chapters.length > 0;
+  if (!hasDigests && !hasChapters) {
+    return res.status(400).json({ error: 'Story content is required to generate storyboard scenes.' });
+  }
+
+  const chapterCount = Math.max(1, Number(totalChapters) || (hasChapters ? chapters.length : digests.length));
+  const clampedCount = Math.max(4, Math.min(18, Number(sceneCount) || 10));
+  const resolvedProfile = detectServerModelProfile(String(imageModel || ''), String(modelProfile || 'auto'));
+  const tastePrefs = (promptPreferences && typeof promptPreferences === 'object' ? promptPreferences : {}) as ServerPromptPreferences;
+  const profileSpec = getServerModelPromptSpec(resolvedProfile, String(imageModel || resolvedProfile), tastePrefs);
+  const tasteBrief = formatUserTasteBrief(resolvedProfile, tastePrefs);
+  const promptStyle =
+    promptStylePref === 'natural' || promptStylePref === 'tags'
+      ? promptStylePref
+      : profileSpec.promptStyle;
+
+  const charRefBlock =
+    Array.isArray(characters) && characters.length > 0
+      ? `LOCKED CHARACTER VISUAL ANCHORS (reuse verbatim whenever that character appears so faces/hair/outfits stay consistent across panels):\n${characters
+          .slice(0, 18)
+          .map(
+            (c: { name?: string; age?: string; visualAnchor?: string; appearance?: string }) =>
+              `- ${c.name}${c.age ? ` (age ${c.age})` : ''}: ${c.visualAnchor || c.appearance || 'match story description'}`
+          )
+          .join('\n')}`
+      : '';
+
+  const placeRefBlock =
+    Array.isArray(places) && places.length > 0
+      ? `KNOWN PLACES:\n${places
+          .slice(0, 14)
+          .map((p: { name?: string; appearance?: string }) => `- ${p.name}: ${p.appearance || ''}`)
+          .join('\n')}`
+      : '';
+
+  const styleHint = String(stylePrefix || '').trim()
+    ? `\nGlobal Art Style Prefix to weave seamlessly into every scene imagePrompt: "${String(stylePrefix).trim().slice(0, 300)}"`
+    : '';
+  const extraHint = String(userInstructions || '').trim()
+    ? `\nAuthor direction for this story: "${String(userInstructions).trim().slice(0, 500)}"`
+    : '';
+
+  const systemPrompt = `You are a master comic-book / webtoon storyboard director and elite ${resolvedProfile.toUpperCase()} image prompt engineer adapting a fiction story into ${clampedCount} chronological illustrated panels so the reader can literally relive the key scenes visually.
+
+${tasteBrief}
+
+${profileSpec.guide}${styleHint}${extraHint}
+
+${charRefBlock}
+${placeRefBlock}
+
+STORYBOARD RULES:
+- Produce EXACTLY ${clampedCount} dramatic, visually distinct scenes in strict chronological order from ChapterIndex 0 to ${chapterCount - 1}.
+- Vary shot types rhythmically like a real comic book: open with a "Wide Establishing" shot, alternate "Medium Shot", "Medium Two-Shot", "Over-the-Shoulder", "Close-Up", and "Detail Shot" where emotionally or visually impactful.
+- NEVER generate random generic portraits — every panel must capture a SPECIFIC moment happening in the story.
+- CRITICAL: NEVER put a short summary or event label like "Steve arrived" or "They talk at the park" in "imagePrompt"! Put the short narration sentence in "caption". Put the FULL, rich, concrete camera prompt (60–115 words for natural-language models, 55–95 high-signal comma tags for Anima/SDXL) in "imagePrompt", specifying: camera angle/lens, exact character look/hair/body/clothing, concrete grounded pose & limb placement, micro-expression & gaze, setting/props, directional lighting, palette, and art style.
+- Give each panel a crisp comic narration "caption" (1 sentence, third-person graphic-novel feel) and an optional short "excerpt" (real quote or memorable spoken line from the scene).
+- Choose "recommendedAspect" smartly: "16:9" for wide cinematic rooms/landscapes, "4:3" for medium two-shots, "3:4" for close-up emotional or vertical character panels, "1:1" for balanced detail shots.
+- Keep ALL "imagePrompt" and "negativePrompt" fields strictly in English with ZERO speech bubbles, text, or comic borders inside the generated image.
+- Return ONLY strict valid JSON:
+{
+  "scenes": [
+    {
+      "chapterIndex": 0,
+      "title": "Short dramatic title (2–5 words)",
+      "caption": "Graphic-novel narration line describing this exact moment.",
+      "excerpt": "Optional short dialogue/quote line from the story.",
+      "characterNames": ["Exact Name"],
+      "placeName": "Exact Place Name",
+      "shotType": "Wide Establishing | Medium Shot | Medium Two-Shot | Close-Up | Over-the-Shoulder | Detail Shot | Full Body",
+      "recommendedAspect": "16:9 | 4:3 | 3:4 | 1:1",
+      "imagePrompt": "FULL detailed model-native image prompt (NEVER a short title/summary!).",
+      "negativePrompt": "..."
+    }
+  ]
+}`;
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    let sourceMaterial = '';
+    if (hasDigests) {
+      sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\nSequential Full-Story Notes:\n${digests
+        .map((d: { label?: string; digest?: string }, i: number) => `### ${d.label || `Part ${i + 1}`}\n${String(d.digest || '')}`)
+        .join('\n\n')}`.slice(0, 36000);
+    } else {
+      sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\n${chapters
+        .map(
+          (ch: { index?: number; title?: string; content?: string }, i: number) =>
+            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+        )
+        .join('\n\n')}`.slice(0, 34000);
+    }
+
+    const rawResult = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0.25,
+      systemPrompt,
+      userPrompt: `Adapt this story into ${clampedCount} chronological comic-book storyboard panels. Make EVERY single "imagePrompt" rich, vivid, concrete, and strictly formatted for ${resolvedProfile.toUpperCase()}:\n\n${sourceMaterial}`,
+      maxTokens: 7000,
+      timeoutMs: 115000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(rawResult) as Record<string, unknown>;
+    let scenes = normalizeScenesArray(
+      parsed.scenes ?? parsed.panels ?? parsed,
+      chapterCount - 1,
+      profileSpec.defaultNegative
+    );
+
+    // Automatic prompt-detail gate: expand any weak/short stub imagePrompt (like "Steve arrived") using the real story context!
+    const weakIndexes = scenes
+      .map((s, idx) => {
+        const wc = s.imagePrompt.split(/\s+/).filter(Boolean).length;
+        return s.imagePrompt.length < 110 || wc < 18 ? idx : -1;
+      })
+      .filter((idx) => idx >= 0);
+
+    if (weakIndexes.length > 0 && !ac.signal.aborted) {
+      try {
+        const repairPayload = weakIndexes.map((idx) => {
+          const s = scenes[idx];
+          return {
+            index: idx,
+            chapterIndex: s.chapterIndex,
+            title: s.title,
+            caption: s.caption,
+            excerpt: s.excerpt || '',
+            shotType: s.shotType || 'Medium Shot',
+            characterNames: s.characterNames,
+            placeName: s.placeName || '',
+            weakPrompt: s.imagePrompt,
+          };
+        });
+        const repairRaw = await callConfiguredProvider({
+          provider,
+          baseUrl,
+          apiKey,
+          model,
+          temperature: 0.3,
+          systemPrompt: `You are an elite ${resolvedProfile.toUpperCase()} image prompt engineer fixing weak/short comic panel prompts.
+${tasteBrief}
+${profileSpec.guide}${styleHint}
+${charRefBlock}
+${placeRefBlock}
+For EVERY panel listed, rewrite its "imagePrompt" into a FULL, concrete, vivid ${promptStyle === 'tags' ? '60-90 tag' : '75-120 word'} English prompt based strictly on the scene caption, characters, place, and story context. ZERO short summaries!
+Return ONLY strict JSON: { "repaired": [ { "index": 0, "imagePrompt": "...", "negativePrompt": "..." } ] }`,
+          userPrompt: `Story context:\n${sourceMaterial.slice(0, 14000)}\n\nPanels needing full expert prompts:\n${JSON.stringify(repairPayload)}`,
+          maxTokens: 4200,
+          timeoutMs: 90000,
+          externalSignal: ac.signal,
+          jsonMode: true,
+        });
+        const repParsed = extractJSON(repairRaw) as {
+          repaired?: Array<{ index?: number; imagePrompt?: string; negativePrompt?: string }>;
+        };
+        if (Array.isArray(repParsed.repaired)) {
+          scenes = scenes.map((s, idx) => {
+            const fix = repParsed.repaired?.find((r) => Number(r.index) === idx);
+            if (!fix?.imagePrompt || String(fix.imagePrompt).trim().length <= s.imagePrompt.length) return s;
+            return {
+              ...s,
+              imagePrompt: String(fix.imagePrompt).trim().slice(0, 1600),
+              negativePrompt:
+                typeof fix.negativePrompt === 'string' && fix.negativePrompt.trim()
+                  ? fix.negativePrompt.trim().slice(0, 500)
+                  : s.negativePrompt,
+            };
+          });
+        }
+      } catch {
+        // Keep original scenes if optional repair pass times out
+      }
+    }
+
+    return res.json({
+      scenes,
+      promptStyle,
+      modelProfile: resolvedProfile,
+      imageModel,
+      generatedAt: Date.now(),
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Storyboard scene generation failed.',
+    });
+  }
+});
+
+// One-tap Expert Prompt Rewriter / Upgrader for ANY Codex card or Comic Scene
+app.post('/api/ai/rewrite-prompt', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    targetType = 'entry',
+    category = 'character',
+    name = '',
+    description = '',
+    appearance = '',
+    visualAnchor = '',
+    currentPrompt = '',
+    currentNegative = '',
+    userTweak = '',
+    storyTitle = '',
+    imageModel = 'walANIMA_v10Base10.safetensors',
+    modelProfile = 'auto',
+    promptStylePref = 'auto',
+    stylePrefix = '',
+    promptPreferences,
+  } = req.body || {};
+
+  const resolvedProfile = detectServerModelProfile(String(imageModel || ''), String(modelProfile || 'auto'));
+  const tastePrefs = (promptPreferences && typeof promptPreferences === 'object' ? promptPreferences : {}) as ServerPromptPreferences;
+  const profileSpec = getServerModelPromptSpec(resolvedProfile, String(imageModel || resolvedProfile), tastePrefs);
+  const tasteBrief = formatUserTasteBrief(resolvedProfile, tastePrefs);
+  const promptStyle =
+    promptStylePref === 'natural' || promptStylePref === 'tags'
+      ? promptStylePref
+      : profileSpec.promptStyle;
+
+  const styleHint = String(stylePrefix || '').trim()
+    ? `\nGlobal Art Style Prefix to weave seamlessly: "${String(stylePrefix).trim().slice(0, 300)}"`
+    : '';
+  const tweakHint = String(userTweak || '').trim()
+    ? `\nONE-LINE USER TWEAK (apply this exact request strongly!): "${String(userTweak).trim().slice(0, 400)}"`
+    : '';
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    const rawResult = await callConfiguredProvider({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      temperature: 0.35,
+      systemPrompt: `You are an elite ${resolvedProfile.toUpperCase()} image prompt engineer helping a reader who is NOT good at writing prompts.
+Your job: transform weak, plain, or outdated character/place/scene notes into ONE extraordinarily sharp, vivid, anatomically clean, model-native image prompt + negative prompt that faithfully obeys the user's personal taste preferences.
+
+${tasteBrief}
+
+${profileSpec.guide}${styleHint}${tweakHint}
+
+Return ONLY strict valid JSON (no markdown fences):
+{
+  "imagePrompt": "Upgraded expert ${promptStyle === 'tags' ? 'tag-based' : 'natural-language'} prompt in English, zero speech bubbles/text.",
+  "negativePrompt": "Targeted negative prompt in English (${resolvedProfile === 'zimage' ? 'empty string ""' : 'anatomy + user avoid list'}).",
+  "whyItWorks": "1 short plain-English sentence (under 20 words) summarizing what you improved."
+}`,
+      userPrompt: `Story: ${String(storyTitle || 'Untitled').slice(0, 120)}
+Target: ${targetType === 'scene' ? 'Comic Scene Panel' : `Codex ${String(category || 'character')}`}
+Title/Name: ${String(name || '').slice(0, 120)}
+Description / Action: ${String(description || '').slice(0, 600)}
+Appearance / Setting: ${String(appearance || '').slice(0, 600)}
+Locked Visual Anchor: ${String(visualAnchor || '').slice(0, 360)}
+Current Weak Prompt: ${String(currentPrompt || '').slice(0, 900)}
+Current Negative: ${String(currentNegative || '').slice(0, 400)}
+
+Upgrade this into an expert ${resolvedProfile.toUpperCase()} prompt right now.`,
+      maxTokens: 1200,
+      timeoutMs: 60000,
+      externalSignal: ac.signal,
+      jsonMode: true,
+    });
+
+    const parsed = extractJSON(rawResult) as Record<string, unknown>;
+    const upgradedPrompt = String(parsed.imagePrompt || '').trim().slice(0, 1600);
+    if (!upgradedPrompt) {
+      return res.status(400).json({ error: 'Model returned an empty upgraded prompt. Try again.' });
+    }
+    const rawNeg = typeof parsed.negativePrompt === 'string' ? parsed.negativePrompt.trim() : '';
+    const finalNeg =
+      resolvedProfile === 'zimage'
+        ? ''
+        : mergeNegativeWithExtra(rawNeg || profileSpec.defaultNegative, tastePrefs.customNegativeExtra);
+
+    return res.json({
+      imagePrompt: upgradedPrompt,
+      negativePrompt: finalNeg.slice(0, 700),
+      whyItWorks: String(parsed.whyItWorks || 'Upgraded framing, lighting, and taste details.').trim().slice(0, 180),
+      modelProfile: resolvedProfile,
+      promptStyle,
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Prompt upgrade failed.',
+    });
+  }
+});
+
+// Shared helper invoked by /api/ai/generate-image and /api/ai/test-image
+async function runImageGeneration(params: {
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  prompt: string;
+  negativePrompt?: string;
+  aspectRatio?: string;
+  promptStyle?: string;
+  signal: AbortSignal;
+}): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string; promptStyle: 'natural' | 'tags' }> {
+  const {
+    provider = 'nanogpt',
+    baseUrl = '',
+    apiKey = '',
+    model = 'z-image-turbo',
+    prompt = '',
+    negativePrompt = '',
+    aspectRatio = '3:4',
+    promptStyle = 'auto',
+    signal,
+  } = params;
+
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanPrompt) throw new Error('Image prompt is required.');
+
+  const effectiveStyle = resolveServerPromptStyle(String(model), String(promptStyle));
+  const dims = aspectRatioToSize(String(aspectRatio));
+
+  // 1. Google Gemini / Imagen
+  if (provider === 'gemini') {
+    const key = String(apiKey || '').trim() || process.env.GEMINI_API_KEY || '';
+    if (!key) throw new Error('Gemini API key is required. Configure it in Settings.');
+    const ai = new GoogleGenAI({ apiKey: key });
+    const chosenModel = String(model || 'gemini-2.5-flash-image').trim();
+
+    if (/^imagen/i.test(chosenModel)) {
+      const resp = await ai.models.generateImages({
+        model: chosenModel,
+        prompt: cleanPrompt,
+        config: {
+          numberOfImages: 1,
+          aspectRatio: (['1:1', '3:4', '4:3', '9:16', '16:9'].includes(aspectRatio)
+            ? aspectRatio
+            : '3:4') as '1:1' | '3:4' | '4:3' | '9:16' | '16:9',
+          outputMimeType: 'image/jpeg',
+        },
+      });
+      const b64 = resp.generatedImages?.[0]?.image?.imageBytes;
+      if (!b64) throw new Error('Imagen returned no image data.');
+      return {
+        imageDataUrl: `data:image/jpeg;base64,${b64}`,
+        model: chosenModel,
+        promptStyle: effectiveStyle,
+      };
+    }
+
+    const resp = await ai.models.generateContent({
+      model: chosenModel,
+      contents: cleanPrompt,
+      config: { responseModalities: ['IMAGE', 'TEXT'] },
+    });
+    const parts = resp.candidates?.[0]?.content?.parts || [];
+    const imgPart = parts.find((p) => p.inlineData?.data && p.inlineData?.mimeType?.startsWith('image/'));
+    if (!imgPart?.inlineData?.data) {
+      throw new Error('Gemini returned no image. Try selecting gemini-2.5-flash-image or imagen-3.0-generate-002.');
+    }
+    const mime = imgPart.inlineData.mimeType || 'image/png';
+    return {
+      imageDataUrl: `data:${mime};base64,${imgPart.inlineData.data}`,
+      model: chosenModel,
+      promptStyle: effectiveStyle,
+    };
+  }
+
+  // 2. Hugging Face Inference Router
+  if (provider === 'huggingface') {
+    const key = String(apiKey || '').trim();
+    if (!key) throw new Error('Hugging Face API token is required in Settings.');
+    const base = (String(baseUrl || '').trim() || 'https://router.huggingface.co/hf-inference/models').replace(/\/+$/, '');
+    const cleanModel = String(model || 'Tongyi-MAI/Z-Image-Turbo').trim().replace(/^\/+/, '');
+    const endpoint = `${base}/${cleanModel}`;
+    if (isPrivateOrDisallowedUrl(endpoint, false)) {
+      throw new Error('Invalid Hugging Face base URL.');
+    }
+
+    const payload: Record<string, unknown> = {
+      inputs: cleanPrompt,
+      parameters: {
+        width: dims.width,
+        height: dims.height,
+        ...(negativePrompt ? { negative_prompt: String(negativePrompt).trim() } : {}),
+      },
+    };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      signal,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Accept: 'image/png,image/jpeg,image/webp,application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      throw new Error(friendlyUpstreamError(resp.status, errTxt, 'Hugging Face'));
+    }
+    if (ct.startsWith('image/') && !ct.includes('svg')) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const mime = ct.split(';')[0].trim();
+      return {
+        imageDataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        model: cleanModel,
+        promptStyle: effectiveStyle,
+      };
+    }
+    const jsonText = await resp.text();
+    throw new Error(`Hugging Face returned unexpected format (${ct}): ${jsonText.slice(0, 140)}`);
+  }
+
+  // 3. NanoGPT / OpenAI-Compatible / Together / Custom `/images/generations`
+  const defaultBase =
+    provider === 'together'
+      ? 'https://api.together.xyz/v1'
+      : provider === 'openai-compatible'
+        ? 'https://api.openai.com/v1'
+        : 'https://nano-gpt.com/api/v1';
+
+  const base = (String(baseUrl || '').trim() || defaultBase).replace(/\/+$/, '');
+  const isCustom = provider === 'custom';
+  const endpoint = base.endsWith('/images/generations')
+    ? base
+    : `${base.replace(/\/chat\/completions$/i, '')}/images/generations`;
+
+  if (isPrivateOrDisallowedUrl(endpoint, isCustom)) {
+    throw new Error('Image API Base URL is not allowed. Use a public https:// endpoint.');
+  }
+
+  const key = String(apiKey || '').trim();
+  if (!key && !isCustom) {
+    throw new Error('Image API key is missing. Configure it in Settings (or toggle "Reuse Text AI API Key").');
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+
+  const tryBodies: Array<Record<string, unknown>> = [
+    {
+      model: String(model || 'z-image-turbo').trim(),
+      prompt: cleanPrompt,
+      size: dims.sizeStr,
+      n: 1,
+      response_format: 'b64_json',
+      ...(negativePrompt && effectiveStyle === 'tags' ? { negative_prompt: String(negativePrompt).trim() } : {}),
+    },
+    {
+      model: String(model || 'z-image-turbo').trim(),
+      prompt: cleanPrompt,
+      size: dims.sizeStr,
+      n: 1,
+    },
+    {
+      model: String(model || 'z-image-turbo').trim(),
+      prompt: cleanPrompt,
+    },
+  ];
+
+  let lastStatus = 400;
+  let lastErrorBody = '';
+  let parsedJson: Record<string, unknown> | null = null;
+
+  for (let attempt = 0; attempt < tryBodies.length; attempt++) {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      signal,
+      headers,
+      body: JSON.stringify(tryBodies[attempt]),
+    });
+    const rawTxt = await resp.text();
+    if (resp.ok) {
+      try {
+        parsedJson = JSON.parse(rawTxt) as Record<string, unknown>;
+        break;
+      } catch {
+        throw new Error(`Image provider returned non-JSON response: ${rawTxt.slice(0, 120)}`);
+      }
+    }
+    lastStatus = resp.status;
+    lastErrorBody = rawTxt;
+    if (resp.status !== 400 && resp.status !== 422) break;
+  }
+
+  if (!parsedJson) {
+    throw new Error(friendlyUpstreamError(lastStatus, lastErrorBody, 'Image API'));
+  }
+
+  const dataArr = Array.isArray(parsedJson.data) ? (parsedJson.data as Array<Record<string, unknown>>) : [];
+  const imagesArr = Array.isArray(parsedJson.images) ? (parsedJson.images as Array<Record<string, unknown> | string>) : [];
+  const outputArr = Array.isArray(parsedJson.output) ? (parsedJson.output as Array<string>) : [];
+
+  const firstData = dataArr[0] || {};
+  let b64 = typeof firstData.b64_json === 'string' ? firstData.b64_json : '';
+  let url = typeof firstData.url === 'string' ? firstData.url : '';
+  const revisedPrompt = typeof firstData.revised_prompt === 'string' ? firstData.revised_prompt : undefined;
+
+  if (!b64 && !url && imagesArr.length > 0) {
+    const firstImg = imagesArr[0];
+    if (typeof firstImg === 'string') {
+      if (firstImg.startsWith('http') || firstImg.startsWith('data:image/')) url = firstImg;
+      else b64 = firstImg;
+    } else if (firstImg && typeof firstImg === 'object') {
+      if (typeof firstImg.url === 'string') url = firstImg.url;
+      if (typeof firstImg.b64_json === 'string') b64 = firstImg.b64_json;
+    }
+  }
+  if (!b64 && !url && typeof outputArr[0] === 'string') {
+    url = outputArr[0];
+  }
+
+  let imageDataUrl = '';
+  if (b64) {
+    if (b64.length > 14 * 1024 * 1024) {
+      throw new Error('Generated image payload exceeded safe size limit.');
+    }
+    if (b64.startsWith('data:image/')) {
+      imageDataUrl = b64;
+    } else {
+      const mime = b64.startsWith('/9j/')
+        ? 'image/jpeg'
+        : b64.startsWith('UklGR')
+          ? 'image/webp'
+          : b64.startsWith('R0lGOD')
+            ? 'image/gif'
+            : 'image/png';
+      imageDataUrl = `data:${mime};base64,${b64}`;
+    }
+  } else if (url) {
+    imageDataUrl = await fetchRemoteImageAsDataUrl(url, signal);
+  } else {
+    throw new Error('Image API succeeded but returned no image data. Check the selected model name.');
+  }
+
+  return {
+    imageDataUrl,
+    revisedPrompt,
+    model: String(model),
+    promptStyle: effectiveStyle,
+  };
+}
+
+// Explicit user-action AI Image Generation proxy (Chroma, Z-Image Turbo, HiDream, FLUX, Gemini, HF, OpenAI-compatible)
+app.post('/api/ai/generate-image', async (req, res) => {
+  const {
+    provider = 'nanogpt',
+    baseUrl = '',
+    apiKey = '',
+    model = 'z-image-turbo',
+    prompt = '',
+    negativePrompt = '',
+    aspectRatio = '3:4',
+    promptStyle = 'auto',
+  } = req.body || {};
+
+  const ac = attachRequestAbort(req, res);
+  const { signal, cleanup, didTimeout } = combineSignals(ac.signal, 110000);
+
+  try {
+    const result = await runImageGeneration({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      prompt,
+      negativePrompt,
+      aspectRatio,
+      promptStyle,
+      signal,
+    });
+    return res.json(result);
+  } catch (err) {
+    if (res.headersSent) return;
+    if (didTimeout()) {
+      return res.status(408).json({
+        error: 'Image generation timed out. Try a faster model like Z-Image Turbo or FLUX Schnell.',
+      });
+    }
+    if (ac.signal.aborted) {
+      return res.status(499).json({ error: 'Image generation cancelled.' });
+    }
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Image generation failed.',
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+// Explicit user-action quick test for Image API
+app.post('/api/ai/test-image', async (req, res) => {
+  const t0 = Date.now();
+  const {
+    provider = 'nanogpt',
+    baseUrl = '',
+    apiKey = '',
+    model = 'z-image-turbo',
+    promptStyle = 'auto',
+  } = req.body || {};
+
+  const style = resolveServerPromptStyle(String(model), String(promptStyle));
+  const testPrompt =
+    style === 'tags'
+      ? 'scenery, no humans, antique golden lantern on wooden desk, warm candlelight, dark background, cinematic lighting, detailed'
+      : 'A single antique brass lantern glowing warmly on a dark wooden desk inside a quiet library, soft golden light, atmospheric moody photography.';
+
+  const ac = attachRequestAbort(req, res);
+  const { signal, cleanup, didTimeout } = combineSignals(ac.signal, 75000);
+  try {
+    const result = await runImageGeneration({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      prompt: testPrompt,
+      aspectRatio: '1:1',
+      promptStyle: style,
+      signal,
+    });
+    return res.json({
+      ok: true,
+      latencyMs: Date.now() - t0,
+      model: result.model,
+      promptStyle: result.promptStyle,
+      previewDataUrl: result.imageDataUrl,
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      ok: false,
+      error: didTimeout()
+        ? 'Image API test timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Image API test failed.',
+    });
+  } finally {
+    cleanup();
+  }
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 

@@ -24,6 +24,7 @@ import {
   Upload,
   Layers,
   Tag,
+  BookOpen,
 } from 'lucide-react';
 import {
   type AISettings,
@@ -31,10 +32,12 @@ import {
   type Chapter,
   type EndingType,
   type Folder,
+  type ImageAISettings,
   type IntensityLevel,
   type ReadingSettings,
   type ReadingStatus,
   type Story,
+  type StoryCodex,
   type StoryIntelAnalysis,
   type TaggingProfile,
 } from '../types/archive';
@@ -55,8 +58,10 @@ import {
   richHtmlToPlainText,
   sanitizeRichHtml,
 } from '../utils/richText';
+import { getEntryPrimaryImage } from '../utils/imageModels';
 import { exportSingleStoryMarkdown } from '../utils/exporter';
 import { StoryIntelModal, type StoryIntelProgress } from './StoryIntelModal';
+import { StoryCodexModal } from './StoryCodexModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RichStoryEditor } from './RichStoryEditor';
 
@@ -86,13 +91,17 @@ interface ReaderViewProps {
   chapters: Chapter[];
   bookmarks: Bookmark[];
   analyses: StoryIntelAnalysis[];
+  codex: StoryCodex | null;
   aiSettings: AISettings;
+  imageAISettings: ImageAISettings;
   readingSettings: ReadingSettings;
   taggingProfile?: TaggingProfile;
   initialChapterIndex?: number;
   seriesStories?: Story[];
   onOpenSeriesStory?: (story: Story) => void;
   onEditTags?: (story: Story) => void;
+  onSaveCodex: (next: StoryCodex) => Promise<void>;
+  onSaveImageAISettings?: (next: ImageAISettings) => void;
   onReadingSettingsChange: (next: ReadingSettings) => void;
   onClose: () => void;
   onUpdateStoryContent: (storyId: string, patch: StoryEditPatch) => Promise<void>;
@@ -155,13 +164,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   chapters,
   bookmarks,
   analyses,
+  codex,
   aiSettings,
+  imageAISettings,
   readingSettings,
   taggingProfile,
   initialChapterIndex,
   seriesStories = [],
   onOpenSeriesStory,
   onEditTags,
+  onSaveCodex,
+  onSaveImageAISettings,
   onReadingSettingsChange,
   onClose,
   onUpdateStoryContent,
@@ -191,6 +204,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const nextSeriesStory =
     seriesPos >= 0 && seriesPos < seriesStories.length - 1 ? seriesStories[seriesPos + 1] : null;
   const [showIntel, setShowIntel] = useState(false);
+  const [showCodex, setShowCodex] = useState(false);
+
+  const codexPlacement = imageAISettings.codexButtonPlacement || 'header';
+  const codexPreviewEntries = useMemo(() => {
+    const all = codex?.entries || [];
+    const safe =
+      (codex?.spoilerSafe ?? imageAISettings.codexSpoilerHideDefault) && chapters.length > 1
+        ? all.filter((e) => (e.firstChapterIndex || 0) <= chapterIdx)
+        : all;
+    return safe;
+  }, [codex, imageAISettings.codexSpoilerHideDefault, chapters.length, chapterIdx]);
+  const codexThumbs = useMemo(
+    () =>
+      codexPreviewEntries
+        .map((e) => ({ id: e.id, name: e.name, src: getEntryPrimaryImage(e) }))
+        .filter((x): x is { id: string; name: string; src: string } => Boolean(x.src))
+        .slice(0, 3),
+    [codexPreviewEntries]
+  );
 
   // In-Reader Word Search state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -710,6 +742,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
 
+        {/* Optional Header Story Codex Button */}
+        {codexPlacement === 'header' && (
+          <button
+            onClick={() => setShowCodex(true)}
+            aria-label="Open Story Codex"
+            title="Story Codex"
+            className="relative w-10 h-10 rounded-xl flex items-center justify-center opacity-85 hover:opacity-100 hover:text-[#f5b800] hover:bg-white/10 shrink-0"
+          >
+            <BookOpen className="w-5 h-5" />
+            {codexPreviewEntries.length > 0 && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#f5b800]" />
+            )}
+          </button>
+        )}
+
         {/* In-Reader Word Search Button */}
         <button
           onClick={() => {
@@ -833,6 +880,39 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             lineHeight: readingSettings.lineHeight,
           }}
         >
+          {/* Optional Top-Left / Top-Right Story Codex Thumbnail Strip */}
+          {(codexPlacement === 'top-left-thumb' || codexPlacement === 'top-right-thumb') && (
+            <div
+              className={`mb-6 flex font-sans not-prose ${
+                codexPlacement === 'top-right-thumb' ? 'justify-end' : 'justify-start'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setShowCodex(true)}
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-[#161511] border border-[#c99600]/45 hover:border-[#f5b800] transition-colors shadow-sm"
+              >
+                {codexThumbs.length > 0 ? (
+                  <div className="flex -space-x-2">
+                    {codexThumbs.map((t) => (
+                      <img
+                        key={t.id}
+                        src={t.src}
+                        alt={t.name}
+                        className="w-7 h-7 rounded-full object-cover border-2 border-[#161511]"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <BookOpen className="w-4 h-4 text-[#f5b800]" />
+                )}
+                <span className="text-xs font-bold text-[#facc15]">
+                  Codex{codexPreviewEntries.length > 0 ? ` (${codexPreviewEntries.length})` : ''}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Seamless Multi-Part Series Strip (Top) */}
           {seriesStories.length > 1 && onOpenSeriesStory && (
             <div className="mb-7 rounded-2xl bg-[#161510] border border-[#c99600]/40 p-3 font-sans not-prose">
@@ -1027,6 +1107,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className="py-2">
               {[
                 { label: 'Chapters', icon: List, onClick: () => setActivePanel('chapters') },
+                {
+                  label: `Story Codex${codexPreviewEntries.length > 0 ? ` (${codexPreviewEntries.length})` : ''}`,
+                  icon: BookOpen,
+                  highlight: true,
+                  onClick: () => {
+                    setActivePanel(null);
+                    setShowCodex(true);
+                  },
+                },
                 { label: 'Clean Text', icon: Sparkles, onClick: () => setActivePanel('clean') },
                 {
                   label: 'Story Intel',
@@ -2097,6 +2186,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           />
         </div>
       )}
+
+      {/* Optional Floating Story Codex Button */}
+      {codexPlacement === 'floating-button' && !showCodex && !activePanel && (
+        <button
+          type="button"
+          onClick={() => setShowCodex(true)}
+          aria-label="Open Story Codex"
+          className="fixed bottom-6 right-5 z-40 h-11 px-3.5 rounded-full bg-[#1a1609]/95 border border-[#c99600] text-[#f5b800] shadow-xl shadow-black/60 backdrop-blur-sm hover:bg-[#2a220c] inline-flex items-center gap-2 text-xs font-bold mb-safe"
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Codex</span>
+          {codexPreviewEntries.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#f5b800] text-black text-[10px] font-extrabold tabular-nums">
+              {codexPreviewEntries.length}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Story Codex Overlay (preserves exact reader chapter & scroll position) */}
+      <StoryCodexModal
+        open={showCodex}
+        story={story}
+        chapters={chapters}
+        currentChapterIndex={chapterIdx}
+        codex={codex}
+        aiSettings={aiSettings}
+        imageAISettings={imageAISettings}
+        onSaveCodex={onSaveCodex}
+        onSaveImageAISettings={onSaveImageAISettings}
+        onJumpToChapter={(targetIdx) => {
+          const clamped = Math.max(0, Math.min(Math.max(0, chapters.length - 1), targetIdx));
+          setChapterIdx(clamped);
+          setShowCodex(false);
+          window.setTimeout(() => {
+            scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          }, 80);
+        }}
+        onOpenSettings={() => {
+          setShowCodex(false);
+          onClose();
+          onOpenSettings();
+        }}
+        onClose={() => setShowCodex(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

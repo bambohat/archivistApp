@@ -188,6 +188,198 @@ export interface TaggingProfile {
   includeMeta: boolean;
 }
 
+export type ImageAIProviderType =
+  | 'comfyui'
+  | 'nanogpt'
+  | 'openai-compatible'
+  | 'together'
+  | 'huggingface'
+  | 'gemini'
+  | 'custom';
+
+export type ImagePromptStyle = 'auto' | 'natural' | 'tags';
+
+export type ImageModelProfileId = 'auto' | 'anima' | 'krea2' | 'moss' | 'sdxl' | 'zimage';
+
+export type ImageAspectRatio = '1:1' | '2:3' | '3:4' | '4:3' | '16:9';
+
+export type CodexButtonPlacement =
+  | 'header'
+  | 'top-left-thumb'
+  | 'top-right-thumb'
+  | 'floating-button'
+  | 'hidden';
+
+export type CodexCategory = 'character' | 'place' | 'other';
+
+export type CodexShotType =
+  | 'Wide Establishing'
+  | 'Medium Shot'
+  | 'Medium Two-Shot'
+  | 'Close-Up'
+  | 'Over-the-Shoulder'
+  | 'Detail Shot'
+  | 'Full Body';
+
+export interface CodexImage {
+  id: string;
+  src: string; // compressed data URL or safe https URL
+  caption?: string;
+  prompt?: string;
+  model?: string;
+  createdAt: number;
+}
+
+export interface CodexRelationship {
+  name: string;
+  dynamic: string;
+  notes?: string;
+}
+
+export interface CodexEntry {
+  id: string;
+  storyId: string;
+  category: CodexCategory;
+  name: string;
+  role?: string;
+  age?: string;
+  description: string;
+  appearance?: string;
+  visualAnchor?: string; // Locked concise visual traits reused across comic scenes for consistency
+  relationships: CodexRelationship[];
+  firstChapterIndex: number; // 0-based chapter index for spoiler hiding
+  imagePrompt?: string;
+  negativePrompt?: string;
+  images: CodexImage[];
+  primaryImageIndex?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CodexScene {
+  id: string;
+  storyId: string;
+  order: number; // 0-based chronological panel index
+  chapterIndex: number; // 0-based chapter where this moment occurs
+  title: string; // Short dramatic comic panel title
+  caption: string; // Comic narration box text
+  excerpt?: string; // Short quote or dialogue bubble from the story
+  characterNames: string[];
+  placeName?: string;
+  shotType?: CodexShotType | string;
+  poseSafetyNote?: string; // Brief framing/anatomy limit note
+  imagePrompt: string;
+  negativePrompt?: string;
+  recommendedAspect?: ImageAspectRatio;
+  images: CodexImage[];
+  primaryImageIndex?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StoryCodex {
+  storyId: string;
+  entries: CodexEntry[];
+  scenes?: CodexScene[];
+  spoilerSafe: boolean;
+  generatedAt?: number;
+  scenesGeneratedAt?: number;
+  model?: string;
+  promptStyle?: 'natural' | 'tags';
+  modelProfile?: Exclude<ImageModelProfileId, 'auto'>;
+  updatedAt: number;
+}
+
+export interface ComfyLoraConfig {
+  name: string;
+  strengthModel: number;
+  strengthClip: number;
+  enabled: boolean;
+}
+
+export interface ComfyWorkflowNodeMap {
+  positiveNodeId?: string;
+  negativeNodeId?: string;
+  modelNodeId?: string;
+  modelField?: 'ckpt_name' | 'unet_name';
+  samplerNodeId?: string;
+  latentNodeId?: string;
+  loraNodeIds?: string[];
+  saveNodeId?: string;
+}
+
+export interface ComfyUIConfig {
+  url: string;
+  modelProfile: ImageModelProfileId;
+  loaderType: 'auto' | 'unet' | 'checkpoint';
+  modelName: string;
+  clipName?: string;
+  clipType?: string;
+  vaeName?: string;
+  loras: ComfyLoraConfig[];
+  steps: number;
+  cfg: number;
+  sampler: string;
+  scheduler: string;
+  seedMode: 'random' | 'fixed';
+  fixedSeed: number;
+  workflowJson: string;
+  workflowName?: string;
+  workflowOverrideMode?: 'override' | 'exact';
+  nodeMap: ComfyWorkflowNodeMap;
+  customNegative: string;
+}
+
+export type PromptRatingLevel = 'sfw' | 'sensual' | 'nsfw_soft' | 'nsfw_explicit';
+
+export type PromptArtStylePreset =
+  | 'auto'
+  | 'anime'
+  | 'cartoon'
+  | 'western-comic'
+  | 'manhwa'
+  | 'cinematic-3d'
+  | 'semi-realistic'
+  | 'photoreal'
+  | 'painterly'
+  | 'watercolor'
+  | 'comic-noir'
+  | 'concept-art';
+
+export type PromptQualityPreset = 'auto' | 'none' | 'anima-clean' | 'sdxl-score' | 'photo-raw';
+
+export interface PromptPreferences {
+  rating: PromptRatingLevel;
+  artStylePreset: PromptArtStylePreset;
+  artStyleNotes: string;
+  femaleLook: string;
+  maleLook: string;
+  focusAndFetish: string;
+  moodAndCamera: string;
+  avoidThings: string;
+  qualityPrefixMode: PromptQualityPreset;
+  customQualityPrefix: string;
+  customNegativeExtra: string;
+}
+
+export interface ImageAISettings {
+  provider: ImageAIProviderType;
+  baseUrl: string;
+  useSameKeyAsText: boolean;
+  apiKey: string;
+  activeModel: string;
+  customModels: string[];
+  promptStyle: ImagePromptStyle;
+  aspectRatio: ImageAspectRatio;
+  stylePrefix: string;
+  negativePrompt: string;
+  codexButtonPlacement: CodexButtonPlacement;
+  codexSpoilerHideDefault: boolean;
+  codexAuthorModeDefault: boolean;
+  comfyUI: ComfyUIConfig;
+  promptPreferences: PromptPreferences;
+}
+
 export interface AISettings {
   provider: AIProviderType;
   baseUrl: string;

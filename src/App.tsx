@@ -11,12 +11,14 @@ import {
   type FilterState,
   type Folder,
   type HistoryEntry,
+  type ImageAISettings,
   type IndexStats,
   type IntensityLevel,
   type LibraryViewMode,
   type NavTab,
   type ReadingSettings,
   type Story,
+  type StoryCodex,
   type StoryIntelAnalysis,
   type TaggingProfile,
 } from './types/archive';
@@ -25,14 +27,17 @@ import {
   filterAndSortStories,
   loadAISettings,
   loadDefaultLibraryView,
+  loadImageAISettings,
   loadReadingSettings,
   loadTaggingProfile,
   saveAISettingsLocal,
   saveDefaultLibraryViewLocal,
+  saveImageAISettingsLocal,
   saveReadingSettingsLocal,
   saveTaggingProfileLocal,
 } from './db/database';
 import { DEFAULT_TAGGING_PROFILE } from './utils/tagTaxonomy';
+import { DEFAULT_IMAGE_AI_SETTINGS } from './utils/imageModels';
 import { generateUUID } from './utils/textTools';
 import { NavBar } from './components/NavBar';
 import { LibraryView } from './components/LibraryView';
@@ -78,6 +83,9 @@ export default function App() {
   const [taggingProfile, setTaggingProfile] = useState<TaggingProfile>(() =>
     loadTaggingProfile(DEFAULT_TAGGING_PROFILE)
   );
+  const [imageAISettings, setImageAISettings] = useState<ImageAISettings>(() =>
+    loadImageAISettings(DEFAULT_IMAGE_AI_SETTINGS)
+  );
 
   const handleChangeDefaultLibraryView = (mode: LibraryViewMode) => {
     setDefaultLibraryView(mode);
@@ -89,12 +97,18 @@ export default function App() {
     saveTaggingProfileLocal(next);
   };
 
+  const handleSaveImageAISettings = (next: ImageAISettings) => {
+    setImageAISettings(next);
+    saveImageAISettingsLocal(next);
+  };
+
   // Active Reader State
   const [readingStory, setReadingStory] = useState<Story | null>(null);
   const [readingInitialChapter, setReadingInitialChapter] = useState<number | undefined>(undefined);
   const [readingChapters, setReadingChapters] = useState<Chapter[]>([]);
   const [readingBookmarks, setReadingBookmarks] = useState<Bookmark[]>([]);
   const [readingAnalyses, setReadingAnalyses] = useState<StoryIntelAnalysis[]>([]);
+  const [readingCodex, setReadingCodex] = useState<StoryCodex | null>(null);
   const [generatingIntel, setGeneratingIntel] = useState(false);
   const [intelProgress, setIntelProgress] = useState<StoryIntelProgress | null>(null);
   const [intelError, setIntelError] = useState<string | null>(null);
@@ -209,16 +223,18 @@ export default function App() {
   }, [filteredStories, safePage]);
 
   const handleOpenStory = async (story: Story, targetChapterIndex?: number) => {
-    const [chapters, bookmarks, analyses] = await Promise.all([
+    const [chapters, bookmarks, analyses, codex] = await Promise.all([
       archivistDB.getChaptersForStory(story.id),
       archivistDB.getBookmarksForStory(story.id),
       archivistDB.getAnalysesForStory(story.id),
+      archivistDB.getCodexForStory(story.id),
     ]);
     setReadingInitialChapter(targetChapterIndex);
     setReadingStory(story);
     setReadingChapters(chapters);
     setReadingBookmarks(bookmarks);
     setReadingAnalyses(analyses);
+    setReadingCodex(codex);
     setIntelError(null);
     await archivistDB.recordHistory(
       story,
@@ -767,11 +783,13 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               aiSettings={aiSettings}
+              imageAISettings={imageAISettings}
               stats={stats}
               backups={backups}
               defaultLibraryView={defaultLibraryView}
               onChangeDefaultLibraryView={handleChangeDefaultLibraryView}
               onSaveAISettings={handleSaveAISettings}
+              onSaveImageAISettings={handleSaveImageAISettings}
               onBackupNow={handleBackupNow}
               onRestoreBackupJson={handleRestoreBackupJson}
               onRebuildIndexes={handleRebuildIndexes}
@@ -866,16 +884,24 @@ export default function App() {
           chapters={readingChapters}
           bookmarks={readingBookmarks}
           analyses={readingAnalyses}
+          codex={readingCodex}
           aiSettings={aiSettings}
+          imageAISettings={imageAISettings}
           readingSettings={readingSettings}
           taggingProfile={taggingProfile}
           initialChapterIndex={readingInitialChapter}
           seriesStories={readingSeriesStories}
           onOpenSeriesStory={(part) => handleOpenStory(part, 0)}
           onEditTags={(st) => setQuickTagStory(st)}
+          onSaveCodex={async (next) => {
+            const saved = await archivistDB.saveCodex(next);
+            setReadingCodex(saved);
+          }}
+          onSaveImageAISettings={handleSaveImageAISettings}
           onReadingSettingsChange={handleReadingSettingsChange}
           onClose={() => {
             setReadingStory(null);
+            setReadingCodex(null);
             setReadingInitialChapter(undefined);
           }}
           onUpdateStoryContent={handleUpdateStoryContent}

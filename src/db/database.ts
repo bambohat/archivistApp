@@ -7,11 +7,13 @@ import type {
   FilterState,
   Folder,
   HistoryEntry,
+  ImageAISettings,
   IndexStats,
   IntegrityReport,
   LibraryViewMode,
   SearchHit,
   Story,
+  StoryCodex,
   StoryIntelAnalysis,
   TaggingProfile,
 } from '../types/archive';
@@ -48,7 +50,7 @@ import {
 } from '../utils/richText';
 
 const DB_NAME = 'TheArchivistDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 interface SemanticVectorRecord {
   id: string; // `${storyId}:${chunkIndex}`
@@ -111,6 +113,9 @@ function openDB(name = DB_NAME, version = DB_VERSION): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains('meta')) {
         db.createObjectStore('meta', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('codex')) {
+        db.createObjectStore('codex', { keyPath: 'storyId' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -406,13 +411,14 @@ class ArchivistDatabase {
     const db = await this.getDB();
     const idSet = new Set(ids);
 
-    // Remove stories, chapters, bookmarks, analyses, vectors
+    // Remove stories, chapters, bookmarks, analyses, vectors, codex
     const tx = db.transaction(
-      ['stories', 'chapters', 'bookmarks', 'analyses', 'semanticVectors'],
+      ['stories', 'chapters', 'bookmarks', 'analyses', 'semanticVectors', 'codex'],
       'readwrite'
     );
     for (const id of ids) {
       tx.objectStore('stories').delete(id);
+      tx.objectStore('codex').delete(id);
       for (const storeName of ['chapters', 'bookmarks', 'analyses', 'semanticVectors'] as const) {
         const store = tx.objectStore(storeName);
         const keys = await idbReq<IDBValidKey[]>(
@@ -1347,6 +1353,44 @@ class ArchivistDatabase {
     await txDone(tx);
   }
 
+  async getCodexForStory(storyId: string): Promise<StoryCodex | null> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains('codex')) return null;
+    const tx = db.transaction('codex', 'readonly');
+    const row = await idbReq<StoryCodex | undefined>(tx.objectStore('codex').get(storyId));
+    return row ?? null;
+  }
+
+  async saveCodex(codex: StoryCodex): Promise<StoryCodex> {
+    const db = await this.getDB();
+    const safe: StoryCodex = {
+      ...codex,
+      entries: (codex.entries || []).map((entry) => ({
+        ...entry,
+        images: (entry.images || []).filter((img) => isSafeImageSrc(img.src)),
+      })),
+      scenes: Array.isArray(codex.scenes)
+        ? codex.scenes.map((sc) => ({
+            ...sc,
+            images: (sc.images || []).filter((img) => isSafeImageSrc(img.src)),
+          }))
+        : [],
+      updatedAt: Date.now(),
+    };
+    const tx = db.transaction('codex', 'readwrite');
+    tx.objectStore('codex').put(safe);
+    await txDone(tx);
+    return safe;
+  }
+
+  async deleteCodex(storyId: string): Promise<void> {
+    const db = await this.getDB();
+    if (!db.objectStoreNames.contains('codex')) return;
+    const tx = db.transaction('codex', 'readwrite');
+    tx.objectStore('codex').delete(storyId);
+    await txDone(tx);
+  }
+
   async recordHistory(story: Story, chapterIndex: number): Promise<void> {
     const db = await this.getDB();
     const entry: HistoryEntry = {
@@ -1388,14 +1432,15 @@ class ArchivistDatabase {
 
   async exportFullArchiveObject() {
     const db = await this.getDB();
-    const tx = db.transaction(['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history'], 'readonly');
-    const [stories, chapters, folders, bookmarks, analyses, history] = await Promise.all([
+    const tx = db.transaction(['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history', 'codex'], 'readonly');
+    const [stories, chapters, folders, bookmarks, analyses, history, codex] = await Promise.all([
       idbReq<Story[]>(tx.objectStore('stories').getAll()),
       idbReq<Chapter[]>(tx.objectStore('chapters').getAll()),
       idbReq<Folder[]>(tx.objectStore('folders').getAll()),
       idbReq<Bookmark[]>(tx.objectStore('bookmarks').getAll()),
       idbReq<StoryIntelAnalysis[]>(tx.objectStore('analyses').getAll()),
       idbReq<HistoryEntry[]>(tx.objectStore('history').getAll()),
+      idbReq<StoryCodex[]>(tx.objectStore('codex').getAll()),
     ]);
     return {
       schema: 'the-archivist-v1',
@@ -1406,6 +1451,7 @@ class ArchivistDatabase {
         folders: folders.length,
         bookmarks: bookmarks.length,
         analyses: analyses.length,
+        codex: codex.length,
       },
       folders,
       stories,
@@ -1413,6 +1459,7 @@ class ArchivistDatabase {
       bookmarks,
       analyses,
       history,
+      codex,
     };
   }
 
@@ -1423,13 +1470,14 @@ class ArchivistDatabase {
     bookmarks?: Bookmark[];
     analyses?: StoryIntelAnalysis[];
     history?: HistoryEntry[];
+    codex?: StoryCodex[];
   }): Promise<{ storiesRestored: number }> {
     const db = await this.getDB();
     const tx = db.transaction(
-      ['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history'],
+      ['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history', 'codex'],
       'readwrite'
     );
-    for (const name of ['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history'] as const) {
+    for (const name of ['stories', 'chapters', 'folders', 'bookmarks', 'analyses', 'history', 'codex'] as const) {
       tx.objectStore(name).clear();
     }
     for (const f of data.folders || []) tx.objectStore('folders').put(f);
@@ -1440,6 +1488,7 @@ class ArchivistDatabase {
     for (const b of data.bookmarks || []) tx.objectStore('bookmarks').put(b);
     for (const a of data.analyses || []) tx.objectStore('analyses').put(a);
     for (const h of data.history || []) tx.objectStore('history').put(h);
+    for (const cx of data.codex || []) tx.objectStore('codex').put(cx);
     await txDone(tx);
 
     await this.rebuildAllIndexes();
@@ -1923,4 +1972,150 @@ export function saveTaggingProfileLocal(profile: TaggingProfile): void {
     // ignore storage errors
   }
 }
+
+const IMAGE_AI_SETTINGS_KEY = 'the_archivist_image_ai_settings_v1';
+
+export function loadImageAISettings(fallback: ImageAISettings): ImageAISettings {
+  try {
+    const raw = localStorage.getItem(IMAGE_AI_SETTINGS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<ImageAISettings>;
+    const validPlacements = new Set(['header', 'top-left-thumb', 'top-right-thumb', 'floating-button', 'hidden']);
+    const validProviders = new Set(['comfyui', 'nanogpt', 'openai-compatible', 'together', 'huggingface', 'gemini', 'custom']);
+    const validStyles = new Set(['auto', 'natural', 'tags']);
+    const validRatios = new Set(['1:1', '2:3', '3:4', '4:3', '16:9']);
+    const validProfiles = new Set(['auto', 'anima', 'krea2', 'moss', 'sdxl', 'zimage']);
+    const validLoaders = new Set(['auto', 'unet', 'checkpoint']);
+    const rawComfy: Partial<ImageAISettings['comfyUI']> =
+      parsed.comfyUI && typeof parsed.comfyUI === 'object' ? parsed.comfyUI : {};
+    const mergedComfy = {
+      ...fallback.comfyUI,
+      ...rawComfy,
+      url: typeof rawComfy.url === 'string' && rawComfy.url.trim() ? rawComfy.url.trim() : fallback.comfyUI.url,
+      modelProfile:
+        typeof rawComfy.modelProfile === 'string' && validProfiles.has(rawComfy.modelProfile)
+          ? (rawComfy.modelProfile as ImageAISettings['comfyUI']['modelProfile'])
+          : fallback.comfyUI.modelProfile,
+      loaderType:
+        typeof rawComfy.loaderType === 'string' && validLoaders.has(rawComfy.loaderType)
+          ? (rawComfy.loaderType as ImageAISettings['comfyUI']['loaderType'])
+          : fallback.comfyUI.loaderType,
+      modelName:
+        typeof rawComfy.modelName === 'string' ? rawComfy.modelName : fallback.comfyUI.modelName,
+      loras: Array.isArray(rawComfy.loras)
+        ? rawComfy.loras
+            .filter((l) => l && typeof l === 'object' && typeof l.name === 'string' && l.name.trim())
+            .map((l) => ({
+              name: String(l.name).trim(),
+              strengthModel: Number.isFinite(Number(l.strengthModel)) ? Number(l.strengthModel) : 0.8,
+              strengthClip: Number.isFinite(Number(l.strengthClip)) ? Number(l.strengthClip) : 0.8,
+              enabled: Boolean(l.enabled ?? true),
+            }))
+        : fallback.comfyUI.loras,
+      steps: Number.isFinite(Number(rawComfy.steps)) ? Math.max(1, Math.min(100, Number(rawComfy.steps))) : fallback.comfyUI.steps,
+      cfg: Number.isFinite(Number(rawComfy.cfg)) ? Math.max(0.5, Math.min(25, Number(rawComfy.cfg))) : fallback.comfyUI.cfg,
+      sampler: typeof rawComfy.sampler === 'string' && rawComfy.sampler.trim() ? rawComfy.sampler.trim() : fallback.comfyUI.sampler,
+      scheduler: typeof rawComfy.scheduler === 'string' && rawComfy.scheduler.trim() ? rawComfy.scheduler.trim() : fallback.comfyUI.scheduler,
+      seedMode: rawComfy.seedMode === 'fixed' ? 'fixed' as const : 'random' as const,
+      fixedSeed: Number.isFinite(Number(rawComfy.fixedSeed)) ? Math.floor(Number(rawComfy.fixedSeed)) : fallback.comfyUI.fixedSeed,
+      workflowJson: typeof rawComfy.workflowJson === 'string' ? rawComfy.workflowJson : fallback.comfyUI.workflowJson,
+      workflowName: typeof rawComfy.workflowName === 'string' ? rawComfy.workflowName : fallback.comfyUI.workflowName,
+      workflowOverrideMode:
+        rawComfy.workflowOverrideMode === 'exact' ? ('exact' as const) : ('override' as const),
+      clipName: typeof rawComfy.clipName === 'string' ? rawComfy.clipName : fallback.comfyUI.clipName,
+      clipType: typeof rawComfy.clipType === 'string' ? rawComfy.clipType : fallback.comfyUI.clipType,
+      vaeName: typeof rawComfy.vaeName === 'string' ? rawComfy.vaeName : fallback.comfyUI.vaeName,
+      nodeMap: rawComfy.nodeMap && typeof rawComfy.nodeMap === 'object' ? rawComfy.nodeMap : fallback.comfyUI.nodeMap,
+      customNegative:
+        typeof rawComfy.customNegative === 'string' ? rawComfy.customNegative : fallback.comfyUI.customNegative,
+    };
+    const validRatings = new Set(['sfw', 'sensual', 'nsfw_soft', 'nsfw_explicit']);
+    const validArtStyles = new Set([
+      'auto',
+      'anime',
+      'cartoon',
+      'western-comic',
+      'manhwa',
+      'cinematic-3d',
+      'semi-realistic',
+      'photoreal',
+      'painterly',
+      'watercolor',
+      'comic-noir',
+      'concept-art',
+    ]);
+    const validQualities = new Set(['auto', 'none', 'anima-clean', 'sdxl-score', 'photo-raw']);
+    const rawPrefs: Partial<ImageAISettings['promptPreferences']> =
+      parsed.promptPreferences && typeof parsed.promptPreferences === 'object' ? parsed.promptPreferences : {};
+    const mergedPrefs: ImageAISettings['promptPreferences'] = {
+      rating:
+        typeof rawPrefs.rating === 'string' && validRatings.has(rawPrefs.rating)
+          ? (rawPrefs.rating as ImageAISettings['promptPreferences']['rating'])
+          : fallback.promptPreferences.rating,
+      artStylePreset:
+        typeof rawPrefs.artStylePreset === 'string' && validArtStyles.has(rawPrefs.artStylePreset)
+          ? (rawPrefs.artStylePreset as ImageAISettings['promptPreferences']['artStylePreset'])
+          : fallback.promptPreferences.artStylePreset,
+      artStyleNotes: typeof rawPrefs.artStyleNotes === 'string' ? rawPrefs.artStyleNotes : fallback.promptPreferences.artStyleNotes,
+      femaleLook: typeof rawPrefs.femaleLook === 'string' ? rawPrefs.femaleLook : fallback.promptPreferences.femaleLook,
+      maleLook: typeof rawPrefs.maleLook === 'string' ? rawPrefs.maleLook : fallback.promptPreferences.maleLook,
+      focusAndFetish: typeof rawPrefs.focusAndFetish === 'string' ? rawPrefs.focusAndFetish : fallback.promptPreferences.focusAndFetish,
+      moodAndCamera: typeof rawPrefs.moodAndCamera === 'string' ? rawPrefs.moodAndCamera : fallback.promptPreferences.moodAndCamera,
+      avoidThings: typeof rawPrefs.avoidThings === 'string' ? rawPrefs.avoidThings : fallback.promptPreferences.avoidThings,
+      qualityPrefixMode:
+        typeof rawPrefs.qualityPrefixMode === 'string' && validQualities.has(rawPrefs.qualityPrefixMode)
+          ? (rawPrefs.qualityPrefixMode as ImageAISettings['promptPreferences']['qualityPrefixMode'])
+          : fallback.promptPreferences.qualityPrefixMode,
+      customQualityPrefix:
+        typeof rawPrefs.customQualityPrefix === 'string' ? rawPrefs.customQualityPrefix : fallback.promptPreferences.customQualityPrefix,
+      customNegativeExtra:
+        typeof rawPrefs.customNegativeExtra === 'string' ? rawPrefs.customNegativeExtra : fallback.promptPreferences.customNegativeExtra,
+    };
+
+    return {
+      provider: typeof parsed.provider === 'string' && validProviders.has(parsed.provider)
+        ? (parsed.provider as ImageAISettings['provider'])
+        : fallback.provider,
+      baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : fallback.baseUrl,
+      useSameKeyAsText: typeof parsed.useSameKeyAsText === 'boolean' ? parsed.useSameKeyAsText : fallback.useSameKeyAsText,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : fallback.apiKey,
+      activeModel: typeof parsed.activeModel === 'string' && parsed.activeModel.trim()
+        ? parsed.activeModel.trim()
+        : fallback.activeModel,
+      customModels: Array.isArray(parsed.customModels)
+        ? parsed.customModels.map((m) => String(m).trim()).filter(Boolean)
+        : fallback.customModels,
+      promptStyle: typeof parsed.promptStyle === 'string' && validStyles.has(parsed.promptStyle)
+        ? (parsed.promptStyle as ImageAISettings['promptStyle'])
+        : fallback.promptStyle,
+      aspectRatio: typeof parsed.aspectRatio === 'string' && validRatios.has(parsed.aspectRatio)
+        ? (parsed.aspectRatio as ImageAISettings['aspectRatio'])
+        : fallback.aspectRatio,
+      stylePrefix: typeof parsed.stylePrefix === 'string' ? parsed.stylePrefix : fallback.stylePrefix,
+      negativePrompt: typeof parsed.negativePrompt === 'string' ? parsed.negativePrompt : fallback.negativePrompt,
+      codexButtonPlacement: typeof parsed.codexButtonPlacement === 'string' && validPlacements.has(parsed.codexButtonPlacement)
+        ? (parsed.codexButtonPlacement as ImageAISettings['codexButtonPlacement'])
+        : fallback.codexButtonPlacement,
+      codexSpoilerHideDefault: typeof parsed.codexSpoilerHideDefault === 'boolean'
+        ? parsed.codexSpoilerHideDefault
+        : fallback.codexSpoilerHideDefault,
+      codexAuthorModeDefault: typeof parsed.codexAuthorModeDefault === 'boolean'
+        ? parsed.codexAuthorModeDefault
+        : fallback.codexAuthorModeDefault,
+      comfyUI: mergedComfy,
+      promptPreferences: mergedPrefs,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveImageAISettingsLocal(settings: ImageAISettings): void {
+  try {
+    localStorage.setItem(IMAGE_AI_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 

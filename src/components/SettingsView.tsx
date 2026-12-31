@@ -23,11 +23,13 @@ import {
   AlignLeft,
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ImageAPISettingsSection } from './ImageAPISettingsSection';
 import type {
   AIProviderType,
   AISettings,
   BackupSnapshot,
   BenchmarkReport,
+  ImageAISettings,
   IndexStats,
   IntegrityReport,
   LibraryViewMode,
@@ -42,11 +44,13 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface SettingsViewProps {
   aiSettings: AISettings;
+  imageAISettings: ImageAISettings;
   stats: IndexStats | null;
   backups: BackupSnapshot[];
   defaultLibraryView: LibraryViewMode;
   onChangeDefaultLibraryView: (mode: LibraryViewMode) => void;
   onSaveAISettings: (next: AISettings) => void;
+  onSaveImageAISettings: (next: ImageAISettings) => void;
   onBackupNow: () => Promise<void>;
   onRestoreBackupJson: (jsonText: string) => Promise<void>;
   onRebuildIndexes: () => Promise<void>;
@@ -71,11 +75,13 @@ const DEFAULT_URLS_BY_PROVIDER: Record<AIProviderType, string> = {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   aiSettings,
+  imageAISettings,
   stats,
   backups,
   defaultLibraryView,
   onChangeDefaultLibraryView,
   onSaveAISettings,
+  onSaveImageAISettings,
   onBackupNow,
   onRestoreBackupJson,
   onRebuildIndexes,
@@ -450,6 +456,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Save API Settings
           </button>
         </section>
+
+        {/* Story Codex & AI Image API Settings */}
+        <ImageAPISettingsSection
+          imageAISettings={imageAISettings}
+          textAISettings={draft}
+          onSaveImageAISettings={onSaveImageAISettings}
+          onNotify={onNotify}
+        />
 
         {/* Universal Backup — exact match to Screenshot 8 */}
         <section className="space-y-3 pt-4 border-t border-[#1f1f23]">

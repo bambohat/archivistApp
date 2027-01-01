@@ -422,6 +422,43 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return raw ? sanitizeRichHtml(raw) : '';
   }, [chapters.length, currentChapter.richContent, story.richContent]);
 
+  const safeExternalUrl = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed)) {
+      return `https://${trimmed}`;
+    }
+    return null;
+  };
+
+  const missingSourceUrls = useMemo(() => {
+    const seen = new Set<string>();
+    const haystackRaw = `${activeChapterRichHtml}\n${currentChapter.content || ''}`;
+    const haystack = haystackRaw.toLowerCase();
+    const out: Array<{ label: string; href: string }> = [];
+
+    for (const raw of story.sourceUrls || []) {
+      const label = (raw || '').trim();
+      const href = safeExternalUrl(label);
+      if (!label || !href) continue;
+      const norm = label.toLowerCase().replace(/\/+$/, '');
+      const hrefNorm = href.toLowerCase().replace(/\/+$/, '');
+      if (seen.has(norm) || seen.has(hrefNorm)) continue;
+      seen.add(norm);
+      seen.add(hrefNorm);
+      // Skip if this exact URL is already visibly rendered inside the chapter text/HTML
+      if (haystack.includes(norm) || haystack.includes(hrefNorm)) continue;
+      out.push({ label, href });
+    }
+    return out;
+  }, [story.sourceUrls, activeChapterRichHtml, currentChapter.content]);
+
+  const richBodyStartsWithH1 = useMemo(
+    () => /^\s*<h1[\s>]/i.test(activeChapterRichHtml || ''),
+    [activeChapterRichHtml]
+  );
+
   // Safe DOM text-node highlighter for rich HTML chapters when in-reader search is active
   useEffect(() => {
     const container = richProseRef.current;
@@ -429,6 +466,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     // Reset DOM cleanly before applying highlights
     container.innerHTML = activeChapterRichHtml;
+
+    // Match imported Literotica style: place any added source URLs directly under the leading <h1>
+    if (richBodyStartsWithH1 && missingSourceUrls.length > 0 && textViewMode !== 'original') {
+      const firstH1 = container.querySelector('h1');
+      if (firstH1) {
+        const urlWrap = document.createElement('div');
+        urlWrap.className = 'archivist-source-urls space-y-1.5 mb-6';
+        for (const item of missingSourceUrls) {
+          const p = document.createElement('p');
+          p.style.margin = '0';
+          const a = document.createElement('a');
+          a.href = item.href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = item.label;
+          a.className = 'break-all';
+          p.appendChild(a);
+          urlWrap.appendChild(p);
+        }
+        firstH1.insertAdjacentElement('afterend', urlWrap);
+      }
+    }
 
     const q = searchOpen ? searchQuery.trim() : '';
     if (!q) return;
@@ -481,7 +540,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const el = container.querySelector(`[data-reader-match="${activeLocal}"]`);
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeChapterRichHtml, activeMatch, chapterIdx, searchOpen, searchQuery]);
+  }, [activeChapterRichHtml, activeMatch, chapterIdx, searchOpen, searchQuery, missingSourceUrls, richBodyStartsWithH1, textViewMode]);
 
   // Scroll focused yellow highlight into view smoothly (switching chapter if needed)
   useEffect(() => {
@@ -1124,6 +1183,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           {textViewMode === 'original' && hasOriginal ? (
             <div dir={originalRtl ? 'rtl' : 'ltr'} className="space-y-4">
+              {missingSourceUrls.length > 0 && (
+                <div className="archivist-prose space-y-2 mb-4">
+                  <h1 className="!mt-0 !mb-2">{story.title}</h1>
+                  {missingSourceUrls.map((u) => (
+                    <p key={u.href} className="!mb-1">
+                      <a
+                        href={u.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="break-all"
+                      >
+                        {u.label}
+                      </a>
+                    </p>
+                  ))}
+                </div>
+              )}
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#221902] border border-[#c99600]/60 text-[11px] font-bold text-[#f5b800] font-sans">
                 <Languages className="w-3.5 h-3.5" />
                 Original Text ({originalLabel}) · {(story.originalContent || '').trim().length.toLocaleString()} chars
@@ -1133,51 +1209,87 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             </div>
           ) : textViewMode === 'split' && hasOriginal ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
-              <div dir={rtl ? 'rtl' : 'ltr'} className="min-w-0 space-y-3">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#f5b800] font-sans border-b border-white/10 pb-1.5">
-                  Translation{chapters.length > 1 ? ` · ${currentChapter.title}` : ''}
+            <>
+              {!richBodyStartsWithH1 && missingSourceUrls.length > 0 && (
+                <div className="archivist-prose mb-6">
+                  <h1 className="!mt-0 !mb-2">{story.title}</h1>
+                  {missingSourceUrls.map((u) => (
+                    <p key={u.href} className="!mb-1.5">
+                      <a
+                        href={u.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="break-all"
+                      >
+                        {u.label}
+                      </a>
+                    </p>
+                  ))}
                 </div>
-                {activeChapterRichHtml ? (
-                  <div
-                    ref={richProseRef}
-                    onClick={(e) => {
-                      const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
-                      if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
-                        setLightboxSrc(img.getAttribute('src'));
-                      }
-                    }}
-                    className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
-                  />
-                ) : (
-                  <div className="whitespace-pre-wrap break-words opacity-95">
-                    {searchOpen && searchQuery.trim()
-                      ? renderTextWithSearchHighlights(
-                          currentChapter.content,
-                          searchQuery,
-                          activeLocalForCurrentChapter
-                        )
-                      : currentChapter.content}
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+                <div dir={rtl ? 'rtl' : 'ltr'} className="min-w-0 space-y-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#f5b800] font-sans border-b border-white/10 pb-1.5">
+                    Translation{chapters.length > 1 ? ` · ${currentChapter.title}` : ''}
                   </div>
-                )}
-              </div>
-              <div
-                dir={originalRtl ? 'rtl' : 'ltr'}
-                className="min-w-0 space-y-3 md:border-l md:border-white/10 md:pl-6 pt-6 md:pt-0 border-t border-white/10 md:border-t-0"
-              >
-                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300 font-sans border-b border-white/10 pb-1.5 flex items-center justify-between gap-2">
-                  <span>Original ({originalLabel})</span>
-                  <span className="tabular-nums opacity-70">
-                    {(story.originalContent || '').trim().length.toLocaleString()} chars
-                  </span>
+                  {activeChapterRichHtml ? (
+                    <div
+                      ref={richProseRef}
+                      onClick={(e) => {
+                        const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
+                        if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
+                          setLightboxSrc(img.getAttribute('src'));
+                        }
+                      }}
+                      className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
+                    />
+                  ) : (
+                    <div className="whitespace-pre-wrap break-words opacity-95">
+                      {searchOpen && searchQuery.trim()
+                        ? renderTextWithSearchHighlights(
+                            currentChapter.content,
+                            searchQuery,
+                            activeLocalForCurrentChapter
+                          )
+                        : currentChapter.content}
+                    </div>
+                  )}
                 </div>
-                <div className="whitespace-pre-wrap break-words opacity-95">
-                  {story.originalContent}
+                <div
+                  dir={originalRtl ? 'rtl' : 'ltr'}
+                  className="min-w-0 space-y-3 md:border-l md:border-white/10 md:pl-6 pt-6 md:pt-0 border-t border-white/10 md:border-t-0"
+                >
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300 font-sans border-b border-white/10 pb-1.5 flex items-center justify-between gap-2">
+                    <span>Original ({originalLabel})</span>
+                    <span className="tabular-nums opacity-70">
+                      {(story.originalContent || '').trim().length.toLocaleString()} chars
+                    </span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words opacity-95">
+                    {story.originalContent}
+                  </div>
                 </div>
               </div>
-            </div>
+            </>
           ) : (
             <>
+              {!richBodyStartsWithH1 && missingSourceUrls.length > 0 && (
+                <div className="archivist-prose mb-6">
+                  <h1 className="!mt-0 !mb-2">{story.title}</h1>
+                  {missingSourceUrls.map((u) => (
+                    <p key={u.href} className="!mb-1.5">
+                      <a
+                        href={u.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="break-all"
+                      >
+                        {u.label}
+                      </a>
+                    </p>
+                  ))}
+                </div>
+              )}
               {chapters.length > 1 && (
                 <h2 className="text-xl sm:text-2xl font-bold mb-6 text-[#f5b800] tracking-tight">
                   {currentChapter.title}

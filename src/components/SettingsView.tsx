@@ -24,6 +24,9 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ImageAPISettingsSection } from './ImageAPISettingsSection';
+import { ThemePickerSection } from './ThemePickerSection';
+import type { AppThemeId } from '../utils/themes';
+import { getAppThemeMeta } from '../utils/themes';
 import type {
   AIProviderType,
   AISettings,
@@ -47,6 +50,8 @@ interface SettingsViewProps {
   imageAISettings: ImageAISettings;
   stats: IndexStats | null;
   backups: BackupSnapshot[];
+  appTheme: AppThemeId;
+  onChangeAppTheme: (id: AppThemeId) => void;
   defaultLibraryView: LibraryViewMode;
   onChangeDefaultLibraryView: (mode: LibraryViewMode) => void;
   onSaveAISettings: (next: AISettings) => void;
@@ -78,6 +83,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   imageAISettings,
   stats,
   backups,
+  appTheme,
+  onChangeAppTheme,
   defaultLibraryView,
   onChangeDefaultLibraryView,
   onSaveAISettings,
@@ -197,7 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-black pb-24 lg:pb-12 pt-safe">
+    <div className="min-h-screen bg-black pb-28 lg:pb-12 pt-safe">
       <div className="max-w-2xl mx-auto px-4 lg:px-6 pt-5 space-y-8">
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-2xl font-bold text-white">Settings</h1>
@@ -220,6 +227,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           )}
         </div>
+
+        {/* Appearance & Themes — Full Visual Look Switcher */}
+        <ThemePickerSection
+          activeTheme={appTheme}
+          onSelectTheme={(id) => {
+            onChangeAppTheme(id);
+            const meta = getAppThemeMeta(id);
+            onNotify(`Switched theme to ${meta.name}.`, 'success');
+          }}
+        />
 
         {/* Display Preferences — Permanent Default Library View */}
         <section className="space-y-3 pb-4 border-b border-[#1f1f23]">

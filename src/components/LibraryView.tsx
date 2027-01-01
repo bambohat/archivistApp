@@ -216,7 +216,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-black pb-24 lg:pb-12 pt-safe">
+    <div className="min-h-screen bg-black pb-28 lg:pb-12 pt-safe">
       <div className="max-w-6xl mx-auto px-4 lg:px-8 pt-4">
         {/* Top Bar matching Screenshot 1 */}
         <div className="flex items-center gap-2.5 mb-4">
@@ -237,7 +237,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               value={filters.query}
               onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
               placeholder="Search library..."
-              className="w-full h-11 bg-[#1e1e21] border border-[#2c2c31] rounded-xl px-4 text-sm text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#f5b800]/65 transition-colors"
+              className="w-full h-11 th-input px-4 text-sm transition-colors"
             />
             {filters.query && (
               <button
@@ -281,10 +281,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 key={m.id}
                 onClick={() => setViewMode(m.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
-                  active
-                    ? 'bg-[#f5b800] border-[#f5b800] text-black'
-                    : 'bg-[#0b0b0d] border-[#26262a] text-zinc-300 hover:border-zinc-500'
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 min-h-[40px] ${
+                  active ? 'th-chip-active' : 'th-chip'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -338,8 +336,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         </div>
 
-        {/* Sub-Tabs matching Screenshot 1: Library (n) | Favorites (n) | Folders (n) */}
-        <div className="grid grid-cols-3 border-b border-[#222226] mb-5">
+        {/* Sub-Tabs — silhouette transforms dramatically per theme */}
+        <div className="th-subtabs grid grid-cols-3 border-b border-[#222226] mb-5">
           {[
             { id: 'library' as LibrarySubTab, label: 'Library', count: allStoriesCount, icon: BookOpen },
             { id: 'favorites' as LibrarySubTab, label: 'Favorites', count: favoritesCount, icon: Heart },
@@ -351,8 +349,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 key={tab.id}
                 onClick={() => handleSubTab(tab.id)}
-                className={`relative flex items-center justify-center gap-1.5 py-3 text-sm font-semibold transition-colors whitespace-nowrap min-h-[46px] ${
-                  active ? 'text-[#f5b800]' : 'text-zinc-400 hover:text-zinc-200'
+                className={`th-subtab relative flex items-center justify-center gap-1.5 py-3 text-sm font-semibold transition-all whitespace-nowrap min-h-[46px] ${
+                  active ? 'th-subtab-active text-[#f5b800]' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -361,7 +359,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute bottom-0 inset-x-0 h-[2.5px] bg-[#f5b800]"
+                    className="th-subtab-indicator absolute bottom-0 inset-x-0 h-[2.5px] bg-[#f5b800]"
                   />
                 )}
               </button>
@@ -532,10 +530,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   return (
                     <div
                       key={story.id}
-                      className={`flex items-center gap-3 px-4 py-3.5 rounded-xl border transition-colors ${
-                        selected
-                          ? 'bg-[#221902] border-[#f5b800]'
-                          : 'bg-[#141416] border-[#26262a] hover:border-[#f5b800]/40'
+                      className={`th-story-card flex items-center gap-3 px-4 py-3.5 transition-all ${
+                        selected ? 'th-card-selected' : 'th-card'
                       }`}
                     >
                       {selectionMode && (
@@ -588,10 +584,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <div
                       key={story.id}
                       onClick={() => (selectionMode ? toggleSelect(story.id) : onOpenStory(story))}
-                      className={`cursor-pointer p-3.5 rounded-2xl border flex flex-col justify-between min-h-[152px] transition-colors ${
-                        selected
-                          ? 'bg-[#221902] border-[#f5b800]'
-                          : 'bg-[#141416] border-[#26262a] hover:border-[#f5b800]/45'
+                      className={`th-story-card cursor-pointer p-3.5 flex flex-col justify-between min-h-[152px] transition-all ${
+                        selected ? 'th-card-selected' : 'th-card'
                       }`}
                     >
                       <div dir={rtl ? 'rtl' : 'ltr'} className="space-y-2">
@@ -630,10 +624,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 return (
                   <article
                     key={story.id}
-                    className={`rounded-2xl border overflow-hidden flex flex-col transition-colors ${
-                      selected
-                        ? 'bg-[#201904] border-[#f5b800]'
-                        : 'bg-[#141416] border-[#26262a] hover:border-[#3b3b42]'
+                    className={`th-story-card overflow-hidden flex flex-col transition-all ${
+                      selected ? 'th-card-selected' : 'th-card'
                     }`}
                   >
                     <button
@@ -652,7 +644,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <div className="flex-1 min-w-0 flex items-start justify-between gap-2">
                           <h3
                             dir={rtl ? 'rtl' : 'ltr'}
-                            className="text-[17px] font-bold text-white leading-snug line-clamp-2 flex-1"
+                            className="text-[17px] font-bold text-white leading-snug line-clamp-2 flex-1 th-display"
                           >
                             {story.title}
                           </h3>

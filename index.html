@@ -19,9 +19,39 @@
     <link rel="apple-touch-icon" href="/icon-180.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=JetBrains+Mono:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;1,400&family=Noto+Sans+SC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Cairo:wght@400;600;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;0,9..144,800;1,9..144,500&family=JetBrains+Mono:wght@400;500;600&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Noto+Sans+SC:wght@400;500;700&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var legacy = {
+            'parchment-editorial': 'library-candle',
+            'sakura-glass': 'velvet-synth',
+            'jade-study': 'ink-ukiyo',
+            'neo-comic': 'dune-copper',
+            'midnight-ocean': 'cyber-terminal'
+          };
+          var raw = localStorage.getItem('the_archivist_theme_v1') || 'obsidian-gold';
+          var t = legacy[raw] || raw;
+          var colors = {
+            'obsidian-gold': '#000000',
+            'library-candle': '#120d09',
+            'cyber-terminal': '#070b11',
+            'ink-ukiyo': '#12110f',
+            'velvet-synth': '#110a1a',
+            'dune-copper': '#140f0c'
+          };
+          var el = document.documentElement;
+          el.dataset.appTheme = colors[t] ? t : 'obsidian-gold';
+          el.classList.add('dark');
+          el.classList.remove('light');
+          el.style.colorScheme = 'dark';
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m && colors[el.dataset.appTheme]) m.setAttribute('content', colors[el.dataset.appTheme]);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-black text-[#f4f4f5] antialiased selection:bg-[#f5b800]/30 selection:text-[#facc15]">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

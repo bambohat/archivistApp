@@ -539,12 +539,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [editCoverImage, inlineImagesInStory, editContent]
   );
 
+  const isFixedReaderTheme =
+    readingSettings.theme === 'oled' ||
+    readingSettings.theme === 'charcoal' ||
+    readingSettings.theme === 'sepia';
+
   const bgTheme =
-    readingSettings.theme === 'sepia'
-      ? 'bg-[#1f1a12] text-[#ede0c8]'
+    readingSettings.theme === 'app'
+      ? 'th-app-reader-canvas'
+      : readingSettings.theme === 'sepia'
+      ? 'reader-fixed-surface bg-[#1f1a12] text-[#ede0c8]'
       : readingSettings.theme === 'charcoal'
-      ? 'bg-[#141416] text-[#e8e8ec]'
-      : 'bg-black text-[#e4e4e7]';
+      ? 'reader-fixed-surface bg-[#141416] text-[#e8e8ec]'
+      : 'reader-fixed-surface bg-black text-[#e4e4e7]';
 
   const fontClass =
     readingSettings.fontFamily === 'serif'
@@ -756,7 +763,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   })();
 
   return (
-    <div className={`fixed inset-0 z-50 flex flex-col ${bgTheme}`}>
+    <div
+      data-reader-theme={isFixedReaderTheme ? readingSettings.theme : undefined}
+      className={`fixed inset-0 z-50 flex flex-col ${bgTheme}`}
+    >
       {/* Reader Header */}
       <header className="flex items-center justify-between gap-1.5 px-2.5 sm:px-5 py-2.5 border-b border-white/10 shrink-0 pt-safe">
         <button
@@ -2356,18 +2366,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <div className="text-xs font-bold uppercase tracking-wider text-[#f5b800] mb-2">
                 Theme
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {(['oled', 'charcoal', 'sepia'] as const).map((t) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(['app', 'oled', 'charcoal', 'sepia'] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => onReadingSettingsChange({ ...readingSettings, theme: t })}
-                    className={`py-2.5 rounded-xl border text-xs font-semibold capitalize ${
+                    className={`py-2.5 px-2 rounded-xl border text-xs font-semibold capitalize whitespace-nowrap ${
                       readingSettings.theme === t
                         ? 'bg-[#221902] border-[#f5b800] text-[#f5b800]'
                         : 'bg-[#1b1b1e] border-[#2c2c31] text-zinc-300'
                     }`}
                   >
-                    {t === 'oled' ? 'OLED Black' : t}
+                    {t === 'app' ? 'Match App' : t === 'oled' ? 'OLED' : t}
                   </button>
                 ))}
               </div>

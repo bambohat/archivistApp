@@ -398,7 +398,7 @@ export interface ReadingSettings {
   fontSize: number; // px
   lineHeight: number;
   maxWidth: 'narrow' | 'medium' | 'wide';
-  theme: 'oled' | 'charcoal' | 'sepia';
+  theme: 'app' | 'oled' | 'charcoal' | 'sepia';
 }
 
 export interface FilterState {
@@ -489,7 +489,7 @@ export const DEFAULT_READING_SETTINGS: ReadingSettings = {
   fontSize: 18,
   lineHeight: 1.75,
   maxWidth: 'medium',
-  theme: 'oled',
+  theme: 'app',
 };
 
 export const DEFAULT_FILTER_STATE: FilterState = {

@@ -26,7 +26,7 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
     toast.kind === 'error' ? AlertCircle : toast.kind === 'success' ? CheckCircle2 : Info;
 
   return (
-    <div className="fixed bottom-[76px] lg:bottom-6 right-4 left-4 lg:left-auto z-50 flex justify-center lg:justify-end pointer-events-none">
+    <div className="fixed bottom-[88px] lg:bottom-6 right-4 left-4 lg:left-auto z-50 flex justify-center lg:justify-end pointer-events-none pb-safe">
       <div
         role="status"
         className={`pointer-events-auto animate-slide-up flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-2xl max-w-md text-sm font-medium ${colors}`}

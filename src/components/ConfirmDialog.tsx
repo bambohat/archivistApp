@@ -60,12 +60,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         role="alertdialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-sm bg-[#141416] rounded-2xl overflow-hidden shadow-2xl animate-slide-up border ${
+        className={`w-full max-w-sm th-card overflow-hidden shadow-2xl animate-slide-up border ${
           isFavorite
-            ? 'border-rose-500/35'
+            ? 'border-rose-500/45'
             : isWarning
-            ? 'border-[#f5b800]/45'
-            : 'border-red-500/35'
+            ? 'border-[#f5b800]/55'
+            : 'border-red-500/45'
         }`}
       >
         <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3">
@@ -106,8 +106,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             <label
               className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer select-none ${
                 isWarning
-                  ? 'bg-[#1f1907] border-[#f5b800]/30'
-                  : 'bg-[#1c1313] border-red-500/25'
+                  ? 'bg-[#221902] border-[#f5b800]/35'
+                  : 'bg-[#251212] border-red-500/30'
               }`}
             >
               <input
@@ -132,7 +132,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             <button
               type="button"
               onClick={onCancel}
-              className="h-11 rounded-xl bg-[#1f1f24] border border-[#2f2f36] text-sm font-semibold text-zinc-100 hover:bg-[#27272d]"
+              className="h-11 th-btn-secondary text-sm font-semibold"
             >
               Cancel
             </button>

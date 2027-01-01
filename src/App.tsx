@@ -38,6 +38,12 @@ import {
 } from './db/database';
 import { DEFAULT_TAGGING_PROFILE } from './utils/tagTaxonomy';
 import { DEFAULT_IMAGE_AI_SETTINGS } from './utils/imageModels';
+import {
+  applyAppThemeToDocument,
+  loadAppTheme,
+  saveAppTheme,
+  type AppThemeId,
+} from './utils/themes';
 import { generateUUID } from './utils/textTools';
 import { NavBar } from './components/NavBar';
 import { LibraryView } from './components/LibraryView';
@@ -86,6 +92,17 @@ export default function App() {
   const [imageAISettings, setImageAISettings] = useState<ImageAISettings>(() =>
     loadImageAISettings(DEFAULT_IMAGE_AI_SETTINGS)
   );
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadAppTheme());
+
+  const handleChangeAppTheme = useCallback((next: AppThemeId) => {
+    setAppTheme(next);
+    saveAppTheme(next);
+    applyAppThemeToDocument(next);
+  }, []);
+
+  useEffect(() => {
+    applyAppThemeToDocument(appTheme);
+  }, [appTheme]);
 
   const handleChangeDefaultLibraryView = (mode: LibraryViewMode) => {
     setDefaultLibraryView(mode);
@@ -693,11 +710,12 @@ export default function App() {
   }, [allStories, readingStory?.seriesId]);
 
   return (
-    <div className="min-h-screen bg-black text-zinc-100 lg:pl-60">
+    <div className="min-h-screen th-canvas lg:pl-60">
       <NavBar
         activeTab={activeTab}
         onChange={setActiveTab}
         totalStories={allStories.length}
+        appTheme={appTheme}
       />
 
       {!isOnline && (
@@ -790,6 +808,8 @@ export default function App() {
               imageAISettings={imageAISettings}
               stats={stats}
               backups={backups}
+              appTheme={appTheme}
+              onChangeAppTheme={handleChangeAppTheme}
               defaultLibraryView={defaultLibraryView}
               onChangeDefaultLibraryView={handleChangeDefaultLibraryView}
               onSaveAISettings={handleSaveAISettings}

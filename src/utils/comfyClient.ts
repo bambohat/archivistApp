@@ -1212,12 +1212,59 @@ export async function runComfyGeneration(params: {
   const maxWaitMs = 240_000;
   let outputImage: { filename: string; subfolder: string; type: string } | null = null;
   let consecutivePollErrors = 0;
+  let emptyCompletedRetries = 0;
 
   type ComfyOutputItem = { filename?: string; subfolder?: string; type?: string };
-  type ComfyNodeOutput = {
-    images?: ComfyOutputItem[];
-    gifs?: ComfyOutputItem[];
-    previews?: ComfyOutputItem[];
+  type ComfyHistoryEntry = {
+    status?: {
+      completed?: boolean;
+      status_str?: string;
+      messages?: Array<[string, Record<string, unknown>]>;
+    };
+    outputs?: Record<string, Record<string, unknown>>;
+  };
+
+  const extractCandidatesFromOutputs = (
+    outputs: Record<string, Record<string, unknown>>,
+    preferredSaveId?: string
+  ) => {
+    const allKeys = Object.keys(outputs);
+    const outputKeys =
+      preferredSaveId && outputs[preferredSaveId]
+        ? [preferredSaveId, ...allKeys.filter((k) => k !== preferredSaveId)]
+        : [...allKeys].reverse();
+
+    const candidates: Array<{ filename: string; subfolder: string; type: string; preferred: boolean }> = [];
+    const pushList = (list: unknown, preferred: boolean) => {
+      if (!Array.isArray(list)) return;
+      for (const rawItem of list) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const im = rawItem as ComfyOutputItem;
+        if (!im.filename || typeof im.filename !== 'string') continue;
+        candidates.push({
+          filename: im.filename,
+          subfolder: typeof im.subfolder === 'string' ? im.subfolder : '',
+          type: typeof im.type === 'string' && im.type ? im.type : 'output',
+          preferred,
+        });
+      }
+    };
+
+    for (const nodeId of outputKeys) {
+      const nodeOut = outputs[nodeId];
+      if (!nodeOut || typeof nodeOut !== 'object') continue;
+      const isPref = nodeId === preferredSaveId;
+      for (const val of Object.values(nodeOut)) {
+        if (Array.isArray(val)) {
+          pushList(val, isPref);
+        } else if (val && typeof val === 'object') {
+          for (const nestedVal of Object.values(val as Record<string, unknown>)) {
+            if (Array.isArray(nestedVal)) pushList(nestedVal, isPref);
+          }
+        }
+      }
+    }
+    return candidates;
   };
 
   while (Date.now() - startedAt < maxWaitMs) {
@@ -1225,7 +1272,7 @@ export async function runComfyGeneration(params: {
       await interruptComfyQueue(url);
       throw new DOMException('Aborted', 'AbortError');
     }
-    await sleep(950, signal);
+    await sleep(emptyCompletedRetries > 0 ? 1200 : 950, signal);
 
     try {
       const bust = `_t=${Date.now()}`;
@@ -1235,21 +1282,27 @@ export async function runComfyGeneration(params: {
       });
       if (histResp.ok) {
         consecutivePollErrors = 0;
-        const hist = (await histResp.json()) as Record<
-          string,
-          {
-            status?: {
-              completed?: boolean;
-              status_str?: string;
-              messages?: Array<[string, Record<string, unknown>]>;
-            };
-            outputs?: Record<string, ComfyNodeOutput>;
+        const hist = (await histResp.json()) as Record<string, ComfyHistoryEntry>;
+        let entry: ComfyHistoryEntry | undefined = hist[promptId];
+
+        // Fallback to recent history list if single-id route lagged behind or returned empty
+        if (!entry || ((entry.status?.completed || entry.status?.status_str === 'success') && Object.keys(entry.outputs || {}).length === 0)) {
+          const recentResp = await fetch(`${url}/history?max_items=5&${bust}`, {
+            signal,
+            cache: 'no-store',
+          }).catch(() => null);
+          if (recentResp && recentResp.ok) {
+            const recent = (await recentResp.json().catch(() => ({}))) as Record<string, ComfyHistoryEntry>;
+            if (recent[promptId]) {
+              entry = recent[promptId];
+            }
           }
-        >;
-        const entry = hist[promptId];
+        }
+
         if (entry) {
+          const messages = entry.status?.messages || [];
           if (entry.status?.status_str === 'error') {
-            const errTuple = entry.status.messages?.find((m) => m[0] === 'execution_error');
+            const errTuple = messages.find((m) => m[0] === 'execution_error');
             const detail = errTuple?.[1]?.exception_message;
             throw new Error(
               detail
@@ -1257,33 +1310,13 @@ export async function runComfyGeneration(params: {
                 : 'ComfyUI execution failed. Check the ComfyUI console for details.'
             );
           }
+          if (messages.some((m) => m[0] === 'execution_interrupted')) {
+            throw new Error('ComfyUI execution was cancelled or interrupted on your PC.');
+          }
 
           const outputs = entry.outputs || {};
           const preferredSaveId = config.nodeMap?.saveNodeId;
-          const allKeys = Object.keys(outputs);
-          const outputKeys =
-            preferredSaveId && outputs[preferredSaveId]
-              ? [preferredSaveId, ...allKeys.filter((k) => k !== preferredSaveId)]
-              : [...allKeys].reverse();
-
-          const allCandidates: Array<{ filename: string; subfolder: string; type: string; preferred: boolean }> = [];
-          for (const nodeId of outputKeys) {
-            const nodeOut = outputs[nodeId];
-            if (!nodeOut || typeof nodeOut !== 'object') continue;
-            const lists = [nodeOut.images, nodeOut.previews, nodeOut.gifs];
-            for (const list of lists) {
-              if (!Array.isArray(list)) continue;
-              for (const im of list) {
-                if (!im?.filename || typeof im.filename !== 'string') continue;
-                allCandidates.push({
-                  filename: im.filename,
-                  subfolder: im.subfolder || '',
-                  type: im.type || 'output',
-                  preferred: nodeId === preferredSaveId,
-                });
-              }
-            }
-          }
+          const allCandidates = extractCandidatesFromOutputs(outputs, preferredSaveId);
 
           if (allCandidates.length > 0) {
             // Priority: preferred node raster 'output' -> any raster 'output' -> preferred temp -> any raster -> first candidate
@@ -1302,9 +1335,22 @@ export async function runComfyGeneration(params: {
           }
 
           if (entry.status?.completed === true || entry.status?.status_str === 'success') {
-            throw new Error(
-              'ComfyUI finished the workflow, but returned no saved image. Make sure your workflow includes a SaveImage or PreviewImage node.'
-            );
+            emptyCompletedRetries++;
+            onStatus?.(`Waiting for ComfyUI output (${emptyCompletedRetries}/5)...`);
+            if (emptyCompletedRetries >= 5) {
+              const outKeys = Object.keys(outputs);
+              const msgNames = messages.map((m) => m[0]).join(', ');
+              const diag = [
+                outKeys.length ? `output nodes: [${outKeys.join(', ')}]` : 'outputs: empty',
+                msgNames ? `events: [${msgNames}]` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              throw new Error(
+                `ComfyUI finished the workflow, but returned no saved image (${diag}). Make sure your workflow connects VAE Decode → SaveImage (and check the ComfyUI console for errors).`
+              );
+            }
+            continue;
           }
         }
       } else if (histResp.status >= 500) {
@@ -1338,6 +1384,7 @@ export async function runComfyGeneration(params: {
       if (
         err instanceof Error &&
         (err.message.startsWith('ComfyUI execution failed') ||
+          err.message.startsWith('ComfyUI execution was cancelled') ||
           err.message.startsWith('ComfyUI finished the workflow') ||
           err.message.startsWith('ComfyUI tunnel returned'))
       ) {

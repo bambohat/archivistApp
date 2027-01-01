@@ -253,6 +253,8 @@ export default function App() {
     intensity?: IntensityLevel | null;
     folderId?: string | null;
     sourceUrls?: string[];
+    originalContent?: string | null;
+    originalLanguage?: string;
   }) => {
     const saved = await archivistDB.saveStory(payload);
     await refreshData();
@@ -341,6 +343,8 @@ export default function App() {
       coverImage?: string | null;
       chapters?: Array<{ id?: string; title: string; content: string; richContent?: string }>;
       sourceUrls: string[];
+      originalContent?: string | null;
+      originalLanguage?: string;
       tags: string[];
       genres?: string[];
       tone?: string;

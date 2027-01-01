@@ -197,7 +197,14 @@ render('');
 export async function exportSingleStoryMarkdown(story: Story, latestAnalysis?: StoryIntelAnalysis): Promise<void> {
   let content = `# ${escapeHtml(story.title)}\n`;
   if (story.author) content += `*${story.author}*\n\n`;
+  if (story.sourceUrls?.length) {
+    content += `Sources:\n${story.sourceUrls.map((u) => `- ${u}`).join('\n')}\n\n`;
+  }
   content += `\n${story.content}\n`;
+  if (story.originalContent?.trim()) {
+    const langLabel = story.originalLanguage ? ` (${story.originalLanguage})` : '';
+    content += `\n---\n\n## Original Text${langLabel}\n\n${story.originalContent}\n`;
+  }
   if (latestAnalysis) {
     content += `\n---\n\n## Story Intel\n${latestAnalysis.structured.summary}\n`;
   }

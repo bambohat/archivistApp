@@ -248,6 +248,8 @@ class ArchivistDatabase {
     favorite?: boolean;
     folderId?: string | null;
     sourceUrls?: string[];
+    originalContent?: string | null;
+    originalLanguage?: string;
     customMetadata?: Record<string, string>;
   }): Promise<Story> {
     const db = await this.getDB();
@@ -320,6 +322,16 @@ class ArchivistDatabase {
       favorite: input.favorite ?? existing?.favorite ?? false,
       folderId: input.folderId !== undefined ? input.folderId : (existing?.folderId ?? null),
       sourceUrls: input.sourceUrls ?? existing?.sourceUrls ?? [],
+      originalContent:
+        input.originalContent !== undefined
+          ? input.originalContent && input.originalContent.trim()
+            ? input.originalContent
+            : undefined
+          : existing?.originalContent,
+      originalLanguage:
+        input.originalLanguage !== undefined
+          ? input.originalLanguage.trim() || undefined
+          : existing?.originalLanguage,
       customMetadata: input.customMetadata ?? existing?.customMetadata ?? {},
       language: detectLanguage(combinedContent),
       contentHash,

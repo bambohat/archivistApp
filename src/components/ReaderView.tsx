@@ -25,6 +25,8 @@ import {
   Layers,
   Tag,
   BookOpen,
+  Languages,
+  Copy,
 } from 'lucide-react';
 import {
   type AISettings,
@@ -73,6 +75,8 @@ interface StoryEditPatch {
   coverImage?: string | null;
   chapters?: Array<{ id?: string; title: string; content: string; richContent?: string }>;
   sourceUrls: string[];
+  originalContent?: string | null;
+  originalLanguage?: string;
   tags: string[];
   genres?: string[];
   tone?: string;
@@ -234,11 +238,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [confirmDeleteStory, setConfirmDeleteStory] = useState(false);
   const [pendingDeleteBookmark, setPendingDeleteBookmark] = useState<Bookmark | null>(null);
 
+  // Original / Raw Text (e.g., Chinese translation source) view state
+  const [textViewMode, setTextViewMode] = useState<'translation' | 'original' | 'split'>('translation');
+  const hasOriginal = Boolean(story.originalContent && story.originalContent.trim());
+  const originalLabel = useMemo(() => {
+    if (story.originalLanguage?.trim()) return story.originalLanguage.trim();
+    if (!story.originalContent) return 'Original';
+    if (/[\u4e00-\u9fff]/.test(story.originalContent)) return '中文';
+    if (/[\u3040-\u30ff]/.test(story.originalContent)) return '日本語';
+    if (/[\uac00-\ud7af]/.test(story.originalContent)) return '한국어';
+    if (/[\u0600-\u06ff]/.test(story.originalContent)) return 'العربية';
+    return 'Original';
+  }, [story.originalContent, story.originalLanguage]);
+  const originalRtl = useMemo(
+    () => (story.originalContent ? isMostlyRTL(story.originalContent) : false),
+    [story.originalContent]
+  );
+
   // Rich Edit Story state
-  const [editTab, setEditTab] = useState<'details' | 'content'>('details');
+  const [editTab, setEditTab] = useState<'details' | 'content' | 'original'>('details');
   const [editTitle, setEditTitle] = useState(story.title);
   const [editAuthor, setEditAuthor] = useState(story.author);
   const [editContent, setEditContent] = useState(story.content);
+  const [editOriginalContent, setEditOriginalContent] = useState(story.originalContent || '');
+  const [editOriginalLanguage, setEditOriginalLanguage] = useState(story.originalLanguage || '');
+  const editOriginalFileRef = useRef<HTMLInputElement>(null);
   const [editTags, setEditTags] = useState<string[]>(story.tags);
   const [tagDraft, setTagDraft] = useState('');
   const [editGenres, setEditGenres] = useState<string[]>(story.genres);
@@ -295,6 +319,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setEditTitle(story.title);
     setEditAuthor(story.author);
     setEditContent(story.content);
+    setEditOriginalContent(story.originalContent || '');
+    setEditOriginalLanguage(story.originalLanguage || '');
+    if (!story.originalContent?.trim() && textViewMode !== 'translation') {
+      setTextViewMode('translation');
+    }
     setEditTags(story.tags);
     setEditGenres(story.genres);
     setEditEnding(story.endingType);
@@ -603,6 +632,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const singleRich = !isMulti ? sanitizedDrafts[0]?.richContent : undefined;
 
+    const mergedUrls = Array.from(
+      new Set([
+        ...editUrls.map((u) => u.trim()).filter(Boolean),
+        ...(newUrl.trim() ? [newUrl.trim()] : []),
+      ])
+    );
+
     await onUpdateStoryContent(story.id, {
       title: editTitle.trim() || story.title,
       author: editAuthor.trim(),
@@ -610,7 +646,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       richContent: singleRich,
       coverImage: editCoverImage.trim() || null,
       chapters: isMulti ? sanitizedDrafts : undefined,
-      sourceUrls: editUrls,
+      sourceUrls: mergedUrls,
+      originalContent: editOriginalContent.trim() || null,
+      originalLanguage: editOriginalLanguage.trim() || undefined,
       tags: editTags,
       genres: editGenres,
       tone: story.tone,
@@ -622,8 +660,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       favorite: editFavorite,
       customMetadata,
     });
+    setNewUrl('');
     setActivePanel(null);
-    onNotify('Story, formatting, and cover saved.', 'success');
+    onNotify('Story, original text, formatting, and cover saved.', 'success');
   };
 
   const handleApplyCleanText = async () => {
@@ -742,6 +781,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
 
+        {/* Original / Raw Text Quick Toggle Button (Chinese / Japanese / Arabic / etc.) */}
+        {hasOriginal && (
+          <button
+            onClick={() =>
+              setTextViewMode((m) => (m === 'translation' ? 'original' : 'translation'))
+            }
+            aria-label={`View original text (${originalLabel})`}
+            title={
+              textViewMode === 'translation'
+                ? `Show Original (${originalLabel})`
+                : 'Back to Translation'
+            }
+            className={`h-9 px-2.5 rounded-xl flex items-center gap-1 text-[11px] font-bold transition-colors shrink-0 border ${
+              textViewMode !== 'translation'
+                ? 'bg-[#221902] text-[#f5b800] border-[#f5b800]/60'
+                : 'border-transparent opacity-85 hover:opacity-100 hover:text-[#f5b800] hover:bg-white/10'
+            }`}
+          >
+            <Languages className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">{originalLabel}</span>
+          </button>
+        )}
+
         {/* Optional Header Story Codex Button */}
         {codexPlacement === 'header' && (
           <button
@@ -799,6 +861,72 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <MoreVertical className="w-5 h-5" />
         </button>
       </header>
+
+      {/* Original / Translation Mode Switcher Bar (shown whenever viewing Original or Split) */}
+      {hasOriginal && textViewMode !== 'translation' && (
+        <div className="bg-[#121214] border-b border-[#2b2b31] px-3 sm:px-5 py-2 shrink-0">
+          <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex rounded-xl bg-black/60 border border-[#2c2c34] p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setTextViewMode('translation')}
+                className="px-3 py-1.5 rounded-lg text-zinc-300 hover:text-white transition-colors"
+              >
+                Translation
+              </button>
+              <button
+                type="button"
+                onClick={() => setTextViewMode('split')}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  textViewMode === 'split'
+                    ? 'bg-[#f5b800] text-black font-bold'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                Split
+              </button>
+              <button
+                type="button"
+                onClick={() => setTextViewMode('original')}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  textViewMode === 'original'
+                    ? 'bg-[#f5b800] text-black font-bold'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                Original ({originalLabel})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(story.originalContent || '').then(
+                    () => onNotify('Original text copied to clipboard.', 'success'),
+                    () => onNotify('Could not copy automatically.', 'error')
+                  );
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#1c1c22] border border-[#2f2f38] text-zinc-200 hover:border-[#f5b800]/60 inline-flex items-center gap-1 font-medium"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditTab('original');
+                  setActivePanel('edit');
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#221902] border border-[#c99600]/60 text-[#f5b800] hover:border-[#f5b800] inline-flex items-center gap-1 font-semibold"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Edit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible In-Reader Search Bar with Yellow Highlights & Up/Down Arrows */}
       {searchOpen && (
@@ -984,32 +1112,90 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           )}
 
-          {chapters.length > 1 && (
-            <h2 className="text-xl sm:text-2xl font-bold mb-6 text-[#f5b800] tracking-tight">
-              {currentChapter.title}
-            </h2>
-          )}
-          {activeChapterRichHtml ? (
-            <div
-              ref={richProseRef}
-              onClick={(e) => {
-                const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
-                if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
-                  setLightboxSrc(img.getAttribute('src'));
-                }
-              }}
-              className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
-            />
-          ) : (
-            <div className="whitespace-pre-wrap break-words opacity-95">
-              {searchOpen && searchQuery.trim()
-                ? renderTextWithSearchHighlights(
-                    currentChapter.content,
-                    searchQuery,
-                    activeLocalForCurrentChapter
-                  )
-                : currentChapter.content}
+          {textViewMode === 'original' && hasOriginal ? (
+            <div dir={originalRtl ? 'rtl' : 'ltr'} className="space-y-4">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#221902] border border-[#c99600]/60 text-[11px] font-bold text-[#f5b800] font-sans">
+                <Languages className="w-3.5 h-3.5" />
+                Original Text ({originalLabel}) · {(story.originalContent || '').trim().length.toLocaleString()} chars
+              </div>
+              <div className="whitespace-pre-wrap break-words opacity-95">
+                {story.originalContent}
+              </div>
             </div>
+          ) : textViewMode === 'split' && hasOriginal ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+              <div dir={rtl ? 'rtl' : 'ltr'} className="min-w-0 space-y-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#f5b800] font-sans border-b border-white/10 pb-1.5">
+                  Translation{chapters.length > 1 ? ` · ${currentChapter.title}` : ''}
+                </div>
+                {activeChapterRichHtml ? (
+                  <div
+                    ref={richProseRef}
+                    onClick={(e) => {
+                      const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
+                      if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
+                        setLightboxSrc(img.getAttribute('src'));
+                      }
+                    }}
+                    className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
+                  />
+                ) : (
+                  <div className="whitespace-pre-wrap break-words opacity-95">
+                    {searchOpen && searchQuery.trim()
+                      ? renderTextWithSearchHighlights(
+                          currentChapter.content,
+                          searchQuery,
+                          activeLocalForCurrentChapter
+                        )
+                      : currentChapter.content}
+                  </div>
+                )}
+              </div>
+              <div
+                dir={originalRtl ? 'rtl' : 'ltr'}
+                className="min-w-0 space-y-3 md:border-l md:border-white/10 md:pl-6 pt-6 md:pt-0 border-t border-white/10 md:border-t-0"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300 font-sans border-b border-white/10 pb-1.5 flex items-center justify-between gap-2">
+                  <span>Original ({originalLabel})</span>
+                  <span className="tabular-nums opacity-70">
+                    {(story.originalContent || '').trim().length.toLocaleString()} chars
+                  </span>
+                </div>
+                <div className="whitespace-pre-wrap break-words opacity-95">
+                  {story.originalContent}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {chapters.length > 1 && (
+                <h2 className="text-xl sm:text-2xl font-bold mb-6 text-[#f5b800] tracking-tight">
+                  {currentChapter.title}
+                </h2>
+              )}
+              {activeChapterRichHtml ? (
+                <div
+                  ref={richProseRef}
+                  onClick={(e) => {
+                    const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
+                    if (img && img.getAttribute('src') && isSafeImageSrc(img.getAttribute('src') || '')) {
+                      setLightboxSrc(img.getAttribute('src'));
+                    }
+                  }}
+                  className="archivist-prose break-words opacity-95 [&_img]:cursor-zoom-in"
+                />
+              ) : (
+                <div className="whitespace-pre-wrap break-words opacity-95">
+                  {searchOpen && searchQuery.trim()
+                    ? renderTextWithSearchHighlights(
+                        currentChapter.content,
+                        searchQuery,
+                        activeLocalForCurrentChapter
+                      )
+                    : currentChapter.content}
+                </div>
+              )}
+            </>
           )}
 
           {/* Chapter Navigation Footer */}
@@ -1114,6 +1300,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onClick: () => {
                     setActivePanel(null);
                     setShowCodex(true);
+                  },
+                },
+                {
+                  label: hasOriginal ? `Original Text (${originalLabel})` : 'Add Original Text (Raw)',
+                  icon: Languages,
+                  onClick: () => {
+                    if (hasOriginal) {
+                      setActivePanel(null);
+                      setTextViewMode((m) => (m === 'translation' ? 'original' : 'translation'));
+                    } else {
+                      setEditTab('original');
+                      setActivePanel('edit');
+                    }
                   },
                 },
                 { label: 'Clean Text', icon: Sparkles, onClick: () => setActivePanel('clean') },
@@ -1435,10 +1634,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
 
           {/* Sub-Tabs */}
-          <div className="grid grid-cols-2 border-b border-[#222226] bg-[#0a0a0c] shrink-0">
+          <div className="grid grid-cols-3 border-b border-[#222226] bg-[#0a0a0c] shrink-0">
             <button
               onClick={() => setEditTab('details')}
-              className={`py-3 text-sm font-semibold relative ${
+              className={`py-3 text-xs sm:text-sm font-semibold relative ${
                 editTab === 'details' ? 'text-[#f5b800]' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
@@ -1449,12 +1648,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </button>
             <button
               onClick={() => setEditTab('content')}
-              className={`py-3 text-sm font-semibold relative tabular-nums ${
+              className={`py-3 text-xs sm:text-sm font-semibold relative tabular-nums ${
                 editTab === 'content' ? 'text-[#f5b800]' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Content ({formatWordCount(editWordCount)} w)
+              Content ({formatWordCount(editWordCount)})
               {editTab === 'content' && (
+                <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#f5b800]" />
+              )}
+            </button>
+            <button
+              onClick={() => setEditTab('original')}
+              className={`py-3 text-xs sm:text-sm font-semibold relative inline-flex items-center justify-center gap-1 ${
+                editTab === 'original' ? 'text-[#f5b800]' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span>Original</span>
+              {editOriginalContent.trim() && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#f5b800]" />
+              )}
+              {editTab === 'original' && (
                 <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#f5b800]" />
               )}
             </button>
@@ -1507,6 +1720,67 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         ))}
                       </select>
                     </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold uppercase tracking-wider text-[#f5b800] flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5" /> Source URLs ({editUrls.length})
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={newUrl}
+                        onChange={(e) => setNewUrl(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && newUrl.trim()) {
+                            e.preventDefault();
+                            const trimmed = newUrl.trim();
+                            if (!editUrls.includes(trimmed)) setEditUrls((prev) => [...prev, trimmed]);
+                            setNewUrl('');
+                          }
+                        }}
+                        placeholder="https://example.com/story-source..."
+                        className="flex-1 h-10 bg-[#18181b] border border-[#2c2c31] rounded-xl px-3.5 text-xs text-white focus:outline-none focus:border-[#f5b800]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const trimmed = newUrl.trim();
+                          if (!trimmed) return;
+                          if (!editUrls.includes(trimmed)) setEditUrls((prev) => [...prev, trimmed]);
+                          setNewUrl('');
+                        }}
+                        className="px-3.5 h-10 rounded-xl bg-[#1a1a1e] border border-[#2c2c31] text-xs font-semibold text-zinc-200 hover:border-[#f5b800]"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                    {editUrls.length > 0 && (
+                      <div className="space-y-1 pt-0.5">
+                        {editUrls.map((u) => (
+                          <div
+                            key={u}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#141418] border border-[#26262e] text-[11px] text-zinc-300"
+                          >
+                            <span className="truncate font-mono">{u}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingAction({
+                                  title: 'Remove source URL?',
+                                  message: `Remove "${u}" from this story?`,
+                                  confirmLabel: 'Remove',
+                                  tone: 'danger',
+                                  onConfirm: () => setEditUrls((prev) => prev.filter((x) => x !== u)),
+                                })
+                              }
+                              className="text-zinc-500 hover:text-red-400 shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1921,6 +2195,89 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     <Trash2 className="w-4 h-4" /> Delete This Story
                   </button>
                 </div>
+              </div>
+            ) : editTab === 'original' ? (
+              <div className="max-w-4xl mx-auto space-y-3 h-full flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Languages className="w-4 h-4 text-[#f5b800]" />
+                    <select
+                      value={editOriginalLanguage}
+                      onChange={(e) => setEditOriginalLanguage(e.target.value)}
+                      className="h-9 bg-[#18181b] border border-[#2c2c31] rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-[#f5b800]"
+                    >
+                      <option value="">Auto-detect language</option>
+                      <option value="中文">中文 (Chinese)</option>
+                      <option value="日本語">日本語 (Japanese)</option>
+                      <option value="한국어">한국어 (Korean)</option>
+                      <option value="العربية">العربية (Arabic)</option>
+                      <option value="English">English</option>
+                      <option value="Raw">Raw / Original</option>
+                    </select>
+                    <span className="text-xs text-zinc-400 tabular-nums">
+                      {editOriginalContent.trim().length.toLocaleString()} chars
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => editOriginalFileRef.current?.click()}
+                      className="px-3 h-9 rounded-lg bg-[#1b1b20] border border-[#2f2f38] text-xs font-semibold text-zinc-200 hover:border-[#f5b800] inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#f5b800]" />
+                      Import .txt
+                    </button>
+                    <input
+                      ref={editOriginalFileRef}
+                      type="file"
+                      accept=".txt,.md,.markdown"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const txt = await file.text();
+                          setEditOriginalContent(txt);
+                          if (/[\u4e00-\u9fff]/.test(txt)) {
+                            setEditOriginalLanguage((prev) => prev || '中文');
+                          }
+                          onNotify(`Loaded original text from "${file.name}". Tap Save to keep.`, 'success');
+                        } catch {
+                          onNotify('Could not read file.', 'error');
+                        } finally {
+                          if (editOriginalFileRef.current) editOriginalFileRef.current.value = '';
+                        }
+                      }}
+                    />
+                    {editOriginalContent.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAction({
+                            title: 'Clear original text?',
+                            message: 'Remove the stored original/raw text from this story? Your main translated story will not be affected.',
+                            confirmLabel: 'Clear Original',
+                            tone: 'danger',
+                            onConfirm: () => setEditOriginalContent(''),
+                          })
+                        }
+                        className="px-3 h-9 rounded-lg bg-red-950/35 border border-red-500/30 text-xs font-semibold text-red-300 hover:bg-red-950/60"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs text-zinc-400 shrink-0">
+                  Keep the original untranslated novel (e.g., Chinese raw) attached here. Tap the <strong className="text-[#f5b800]">Languages</strong> button in the reader header anytime to switch between your translation and the original text (or view side-by-side).
+                </p>
+                <textarea
+                  value={editOriginalContent}
+                  onChange={(e) => setEditOriginalContent(e.target.value)}
+                  dir={isMostlyRTL(editOriginalContent) ? 'rtl' : 'ltr'}
+                  placeholder="Paste original Chinese / Japanese / Korean / raw text here..."
+                  className="flex-1 min-h-[320px] w-full bg-[#121215] border border-[#2c2c31] rounded-2xl p-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800] leading-relaxed resize-y"
+                />
               </div>
             ) : (
               <div className="max-w-4xl mx-auto space-y-3 h-full flex flex-col">

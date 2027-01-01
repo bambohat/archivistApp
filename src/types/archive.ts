@@ -65,6 +65,8 @@ export interface Story {
   favorite: boolean;
   folderId: string | null;
   sourceUrls: string[];
+  originalContent?: string; // Optional raw original-language text (e.g., Chinese/Japanese/Arabic) kept alongside translation
+  originalLanguage?: string; // Optional display label for original text (e.g., "中文", "日本語", "العربية")
   customMetadata: Record<string, string>;
   language: 'en' | 'ar' | 'zh' | 'mixed';
   contentHash: string;

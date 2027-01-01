@@ -13,6 +13,9 @@ import {
   Copy,
   FolderArchive,
   Package,
+  Languages,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   type EndingType,
@@ -48,6 +51,8 @@ interface AddViewProps {
     intensity?: IntensityLevel | null;
     folderId?: string | null;
     sourceUrls?: string[];
+    originalContent?: string | null;
+    originalLanguage?: string;
   }) => Promise<Story>;
   onBulkImportJson: (rawJson: string) => Promise<number>;
   onCreateFolder: (name: string, parentId: string | null) => Promise<Folder>;
@@ -86,6 +91,10 @@ export const AddView: React.FC<AddViewProps> = ({
   const [author, setAuthor] = useState('');
   const [content, setContent] = useState('');
   const [sourceUrls, setSourceUrls] = useState<string[]>([]);
+  const [originalContent, setOriginalContent] = useState('');
+  const [originalLanguage, setOriginalLanguage] = useState('');
+  const [showOriginalBox, setShowOriginalBox] = useState(false);
+  const [fetchAsOriginal, setFetchAsOriginal] = useState(false);
 
   // Optional Review fields (never required before saving!)
   const [tagsInput, setTagsInput] = useState('');
@@ -95,6 +104,7 @@ export const AddView: React.FC<AddViewProps> = ({
   const [intensity, setIntensity] = useState<IntensityLevel | null>(null);
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const originalFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (sharedDraft) {
@@ -133,13 +143,24 @@ export const AddView: React.FC<AddViewProps> = ({
         }
         throw new Error(data.error || 'Failed to fetch URL.');
       }
-      setTitle(data.title || inferTitleFromText(data.text || ''));
-      setAuthor(data.author || '');
-      setContent(data.text || '');
+      setTitle((prev) => prev || data.title || inferTitleFromText(data.text || ''));
+      setAuthor((prev) => prev || data.author || '');
+      if (fetchAsOriginal) {
+        setOriginalContent(data.text || '');
+        setShowOriginalBox(true);
+        if (/[\u4e00-\u9fff]/.test(data.text || '')) setOriginalLanguage((prev) => prev || '中文');
+      } else {
+        setContent(data.text || '');
+      }
       setSourceUrls([raw]);
       setMode('manual');
       const pagesLabel = data.pagesFetched > 1 ? ` (${data.pagesFetched} pages combined)` : '';
-      onNotify(`Fetched full story${pagesLabel}. Ready to review or save.`, 'success');
+      onNotify(
+        fetchAsOriginal
+          ? `Fetched original raw text${pagesLabel}. Paste your translation in Story Content.`
+          : `Fetched full story${pagesLabel}. Ready to review or save.`,
+        'success'
+      );
     } catch {
       // Inline error panel displays the full message cleanly without a duplicate toast
     } finally {
@@ -248,12 +269,34 @@ export const AddView: React.FC<AddViewProps> = ({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const handleOriginalFileImport = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lower = file.name.toLowerCase();
+      const extracted = lower.endsWith('.html') || lower.endsWith('.htm') ? parseHtmlString(text).text : text;
+      setOriginalContent(extracted);
+      setShowOriginalBox(true);
+      if (/[\u4e00-\u9fff]/.test(extracted)) setOriginalLanguage((prev) => prev || '中文');
+      onNotify(`Loaded original text from "${file.name}".`, 'success');
+    } catch {
+      onNotify('Could not read original text file.', 'error');
+    } finally {
+      if (originalFileInputRef.current) originalFileInputRef.current.value = '';
+    }
+  };
+
   const resetForm = () => {
     setTitle('');
     setAuthor('');
     setContent('');
     setUrlInput('');
     setSourceUrls([]);
+    setOriginalContent('');
+    setOriginalLanguage('');
+    setShowOriginalBox(false);
+    setFetchAsOriginal(false);
     setTagsInput('');
     setSelectedGenres([]);
     setFolderId(null);
@@ -264,7 +307,7 @@ export const AddView: React.FC<AddViewProps> = ({
 
   const handleSave = async (openAfter = false) => {
     if (!content.trim()) {
-      onNotify('Paste or write some text first.', 'info');
+      onNotify('Paste or write your main story / translation first.', 'info');
       return;
     }
     setSaving(true);
@@ -273,6 +316,12 @@ export const AddView: React.FC<AddViewProps> = ({
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
+      const mergedUrls = Array.from(
+        new Set([
+          ...sourceUrls.map((u) => u.trim()).filter(Boolean),
+          ...(urlInput.trim() ? [urlInput.trim()] : []),
+        ])
+      );
       const saved = await onSaveStory({
         title: title.trim() || inferTitleFromText(content),
         author: author.trim(),
@@ -282,7 +331,9 @@ export const AddView: React.FC<AddViewProps> = ({
         endingType,
         intensity,
         folderId,
-        sourceUrls,
+        sourceUrls: mergedUrls,
+        originalContent: originalContent.trim() || null,
+        originalLanguage: originalLanguage.trim() || undefined,
       });
       onNotify(`Saved "${saved.title}" locally.`, 'success');
       resetForm();
@@ -414,15 +465,28 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
 
-            <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={fetchFullStory}
-                onChange={(e) => setFetchFullStory(e.target.checked)}
-                className="w-4 h-4 accent-[#f5b800] rounded"
-              />
-              <span>Auto-fetch all pages for multi-page stories & forums (up to 50 pages)</span>
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={fetchFullStory}
+                  onChange={(e) => setFetchFullStory(e.target.checked)}
+                  className="w-4 h-4 accent-[#f5b800] rounded"
+                />
+                <span>Auto-fetch all pages for multi-page stories & forums (up to 50 pages)</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={fetchAsOriginal}
+                  onChange={(e) => setFetchAsOriginal(e.target.checked)}
+                  className="w-4 h-4 accent-[#f5b800] rounded"
+                />
+                <span>
+                  Save fetched text as <strong className="text-[#f5b800]">Original Text</strong> (keep main box for my translation)
+                </span>
+              </label>
+            </div>
 
             <button
               onClick={handleFetchUrl}
@@ -561,6 +625,22 @@ export const AddView: React.FC<AddViewProps> = ({
             </div>
 
             <div className="space-y-1.5">
+              <label className="block text-sm font-semibold text-zinc-100">
+                Source URL <span className="text-zinc-500 font-normal text-xs">(optional)</span>
+              </label>
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setUrlInput(val);
+                }}
+                placeholder="https://example.com/original-novel-or-chapter..."
+                className="w-full h-12 bg-[#1c1c20] border border-[#2b2b30] rounded-xl px-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="block text-sm font-semibold text-zinc-100">
                   Story Content <span className="text-[#f5b800]">*</span>
@@ -608,6 +688,89 @@ export const AddView: React.FC<AddViewProps> = ({
               </div>
             </div>
 
+            {/* Optional Original / Raw Text (Chinese, Japanese, Korean, Arabic, etc.) */}
+            <div className="rounded-2xl bg-[#111114] border border-[#27272e] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowOriginalBox((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Languages className="w-4 h-4 text-[#f5b800] shrink-0" />
+                  <span className="text-sm font-semibold text-zinc-100 truncate">
+                    Original Text{' '}
+                    <span className="text-zinc-500 font-normal text-xs">(Chinese / Raw — optional)</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {originalContent.trim() && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#221902] border border-[#c99600]/60 text-[10px] font-bold text-[#f5b800] tabular-nums">
+                      {originalContent.trim().length.toLocaleString()} chars
+                    </span>
+                  )}
+                  {showOriginalBox ? (
+                    <ChevronUp className="w-4 h-4 text-zinc-400" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-zinc-400" />
+                  )}
+                </div>
+              </button>
+
+              {showOriginalBox && (
+                <div className="px-4 pb-4 pt-1 space-y-2.5 border-t border-[#222228]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <select
+                      value={originalLanguage}
+                      onChange={(e) => setOriginalLanguage(e.target.value)}
+                      className="h-9 bg-[#1c1c20] border border-[#2e2e36] rounded-lg px-2.5 text-xs text-white focus:outline-none focus:border-[#f5b800]"
+                    >
+                      <option value="">Auto-detect language</option>
+                      <option value="中文">中文 (Chinese)</option>
+                      <option value="日本語">日本語 (Japanese)</option>
+                      <option value="한국어">한국어 (Korean)</option>
+                      <option value="العربية">العربية (Arabic)</option>
+                      <option value="English">English</option>
+                      <option value="Raw">Raw / Original</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => originalFileInputRef.current?.click()}
+                      className="text-xs font-medium text-[#f5b800] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Import raw file
+                    </button>
+                    <input
+                      ref={originalFileInputRef}
+                      type="file"
+                      accept=".txt,.md,.markdown,.html,.htm"
+                      className="hidden"
+                      onChange={(e) => handleOriginalFileImport(e.target.files)}
+                    />
+                  </div>
+                  <textarea
+                    value={originalContent}
+                    onChange={(e) => setOriginalContent(e.target.value)}
+                    placeholder="Paste the original Chinese / untranslated raw text here. Your main Story Content box above stays as the primary story in your Library, and a button inside the reader lets you view this anytime."
+                    rows={6}
+                    className="w-full bg-[#1c1c20] border border-[#2b2b30] rounded-xl p-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#f5b800] leading-relaxed resize-y"
+                  />
+                  <div className="flex items-center justify-between text-xs text-zinc-400 tabular-nums">
+                    <span>Characters: {originalContent.trim().length.toLocaleString()}</span>
+                    {originalContent.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setOriginalContent('')}
+                        className="text-red-300 hover:text-red-200 text-xs font-medium"
+                      >
+                        Clear raw text
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="pt-2 space-y-2.5">
               <button
                 onClick={() => setStep('review')}
@@ -648,13 +811,29 @@ export const AddView: React.FC<AddViewProps> = ({
               </p>
             </div>
 
-            <div className="p-4 rounded-2xl bg-[#121214] border border-[#26262a] space-y-1">
+            <div className="p-4 rounded-2xl bg-[#121214] border border-[#26262a] space-y-1.5">
               <div className="text-base font-bold text-white">
                 {title.trim() || inferTitleFromText(content)}
               </div>
               <div className="text-xs text-zinc-400 tabular-nums">
                 {author.trim() || 'Unknown author'} · {wordCount.toLocaleString()} words
               </div>
+              {(urlInput.trim() || sourceUrls.length > 0 || originalContent.trim()) && (
+                <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+                  {(urlInput.trim() || sourceUrls.length > 0) && (
+                    <span className="px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-zinc-200 inline-flex items-center gap-1 max-w-full truncate">
+                      <Link2 className="w-3 h-3 text-[#f5b800] shrink-0" />
+                      <span className="truncate">{urlInput.trim() || sourceUrls[0]}</span>
+                    </span>
+                  )}
+                  {originalContent.trim() && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#221902] border border-[#c99600]/60 text-[#f5b800] inline-flex items-center gap-1 tabular-nums">
+                      <Languages className="w-3 h-3 shrink-0" />
+                      {originalLanguage || 'Original'}: {originalContent.trim().length.toLocaleString()} chars
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">

@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Minus,
   Play,
   Square,
+  Pause,
   Loader2,
   Check,
   AlertCircle,
@@ -15,24 +16,48 @@ import {
   ChevronUp,
   ShieldCheck,
   Zap,
+  RotateCcw,
+  Sun,
+  Smartphone,
 } from 'lucide-react';
 import type { AISettings, Story, TaggingProfile } from '../types/archive';
 import { archivistDB } from '../db/database';
 import { endingDisplayLabel, endingValueToId } from '../utils/tagTaxonomy';
+import {
+  isJobActiveStatus,
+  loadTargetedDraft,
+  prepareBgStoryText,
+  saveTargetedDraft,
+  type BgTargetedStoryWork,
+  type BgUploadItem,
+  type PersistedBgJobState,
+} from '../utils/backgroundJobs';
+import type { StartBgJobParams } from '../hooks/useBackgroundJobs';
 
 type TargetCat = 'tags' | 'genres' | 'intensities' | 'endings';
+
+export interface BgJobsController {
+  jobState: PersistedBgJobState | null;
+  uploadingProgress: { sent: number; total: number } | null;
+  wakeLockActive: boolean;
+  toggleWakeLock: () => Promise<void>;
+  startBackgroundJob: (params: StartBgJobParams) => Promise<boolean>;
+  pauseJob: () => Promise<void>;
+  resumeJob: () => Promise<void>;
+  cancelJob: () => Promise<void>;
+  clearJob: () => void;
+}
 
 interface TargetedUpdateTabProps {
   stories: Story[];
   aiSettings: AISettings;
   taggingProfile: TaggingProfile;
+  bgJobs: BgJobsController;
   onChangeTaggingProfile: (next: TaggingProfile) => void;
   onRefreshStories: () => Promise<void>;
   onOpenSettings: () => void;
   onCloseModal: () => void;
   onNotify: (text: string, kind: 'success' | 'error' | 'info') => void;
-  running: boolean;
-  onRunningChange: (busy: boolean) => void;
   onRequestConfirm: (opts: {
     title: string;
     message: string;
@@ -41,38 +66,6 @@ interface TargetedUpdateTabProps {
     requireAcknowledge?: boolean;
     onConfirm: () => void | Promise<void>;
   }) => void;
-}
-
-interface DeltaPreview {
-  title: string;
-  addedTags: string[];
-  removedTags: string[];
-  addedGenres: string[];
-  removedGenres: string[];
-  intensityChange?: string;
-  endingChange?: string;
-}
-
-const MAX_TARGETED_CHARS = 450000;
-
-function prepareStoryText(content: string): {
-  fullText?: string;
-  opening: string;
-  middle: string;
-  later: string;
-  ending: string;
-} {
-  const clean = (content || '').trim();
-  if (clean.length <= MAX_TARGETED_CHARS) {
-    return { fullText: clean, opening: '', middle: '', later: '', ending: '' };
-  }
-  const opening = clean.slice(0, 140000);
-  const midStart = Math.max(140000, Math.floor(clean.length * 0.38));
-  const middle = clean.slice(midStart, midStart + 110000);
-  const lateStart = Math.max(midStart + 110000, Math.floor(clean.length * 0.66));
-  const later = clean.slice(lateStart, lateStart + 90000);
-  const ending = clean.slice(-110000);
-  return { opening, middle, later, ending };
 }
 
 function parseBatchInput(raw: string): string[] {
@@ -114,7 +107,6 @@ const CAT_META: Record<
   TargetCat,
   {
     label: string;
-    singular: string;
     placeholder: string;
     canonicalField: 'canonicalTags' | 'canonicalGenres' | 'canonicalIntensities' | 'canonicalEndings';
     defField: 'tagDefinitions' | 'genreDefinitions' | 'intensityDefinitions' | 'endingDefinitions';
@@ -122,28 +114,25 @@ const CAT_META: Record<
 > = {
   tags: {
     label: 'Tags',
-    singular: 'tag',
-    placeholder: 'Paste tags (one per line or comma-separated):\nFeminization\nToilet slave\nCastration\nBallbusting\nPiss drinking',
+    placeholder:
+      'Paste tags (one per line or comma-separated):\nFeminization\nToilet slave\nCastration\nBallbusting\nPiss drinking',
     canonicalField: 'canonicalTags',
     defField: 'tagDefinitions',
   },
   genres: {
     label: 'Genres',
-    singular: 'genre',
     placeholder: 'e.g. Dark Romance, Thriller, Slice of Life',
     canonicalField: 'canonicalGenres',
     defField: 'genreDefinitions',
   },
   intensities: {
     label: 'Intensity',
-    singular: 'intensity',
     placeholder: 'e.g. Extreme, Heavy, Soft',
     canonicalField: 'canonicalIntensities',
     defField: 'intensityDefinitions',
   },
   endings: {
     label: 'Ending',
-    singular: 'ending type',
     placeholder: 'e.g. Permanent, Free, Bad End, Bittersweet',
     canonicalField: 'canonicalEndings',
     defField: 'endingDefinitions',
@@ -154,28 +143,28 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
   stories,
   aiSettings,
   taggingProfile,
+  bgJobs,
   onChangeTaggingProfile,
   onRefreshStories,
   onOpenSettings,
   onCloseModal,
   onNotify,
-  running,
-  onRunningChange,
   onRequestConfirm,
 }) => {
+  const initialDraft = useMemo(() => loadTargetedDraft(), []);
   const [cat, setCat] = useState<TargetCat>('tags');
 
-  // Target lists for Add
-  const [addTags, setAddTags] = useState<string[]>([]);
-  const [addGenres, setAddGenres] = useState<string[]>([]);
-  const [addIntensities, setAddIntensities] = useState<string[]>([]);
-  const [addEndings, setAddEndings] = useState<string[]>([]);
+  // Target lists for Add (persisted in localStorage!)
+  const [addTags, setAddTags] = useState<string[]>(() => initialDraft?.addTags || []);
+  const [addGenres, setAddGenres] = useState<string[]>(() => initialDraft?.addGenres || []);
+  const [addIntensities, setAddIntensities] = useState<string[]>(() => initialDraft?.addIntensities || []);
+  const [addEndings, setAddEndings] = useState<string[]>(() => initialDraft?.addEndings || []);
 
-  // Target lists for Remove
-  const [remTags, setRemTags] = useState<string[]>([]);
-  const [remGenres, setRemGenres] = useState<string[]>([]);
-  const [remIntensities, setRemIntensities] = useState<string[]>([]);
-  const [remEndings, setRemEndings] = useState<string[]>([]);
+  // Target lists for Remove (persisted in localStorage!)
+  const [remTags, setRemTags] = useState<string[]>(() => initialDraft?.remTags || []);
+  const [remGenres, setRemGenres] = useState<string[]>(() => initialDraft?.remGenres || []);
+  const [remIntensities, setRemIntensities] = useState<string[]>(() => initialDraft?.remIntensities || []);
+  const [remEndings, setRemEndings] = useState<string[]>(() => initialDraft?.remEndings || []);
 
   // Draft inputs
   const [addDraft, setAddDraft] = useState('');
@@ -184,39 +173,89 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
   const [libPickerFilter, setLibPickerFilter] = useState('');
 
   // Optional custom definitions per target item (lowercase key -> meaning)
-  const [customDefs, setCustomDefs] = useState<Record<TargetCat, Record<string, string>>>({
-    tags: {},
-    genres: {},
-    intensities: {},
-    endings: {},
-  });
+  const [customDefs, setCustomDefs] = useState<Record<TargetCat, Record<string, string>>>(() => ({
+    tags: initialDraft?.customDefs?.tags || {},
+    genres: initialDraft?.customDefs?.genres || {},
+    intensities: initialDraft?.customDefs?.intensities || {},
+    endings: initialDraft?.customDefs?.endings || {},
+  }));
   const [editingDefKey, setEditingDefKey] = useState<string | null>(null);
 
   // Controls
-  const [removeMode, setRemoveMode] = useState<'instant' | 'ai'>('instant');
-  const [syncToApproved, setSyncToApproved] = useState(true);
-  const [addRemovedToBanned, setAddRemovedToBanned] = useState(false);
-  const [overwriteSingleFields, setOverwriteSingleFields] = useState(true);
-  const [onlyNeeded, setOnlyNeeded] = useState(true);
-  const [batchLimit, setBatchLimit] = useState<number>(0); // 0 = all matching
-  const [concurrency, setConcurrency] = useState<number>(2);
-  const [extraInstructions, setExtraInstructions] = useState('');
-
-  // Execution state
-  const [doneCount, setDoneCount] = useState(0);
-  const [totalTarget, setTotalTarget] = useState(0);
-  const [updatedCount, setUpdatedCount] = useState(0);
-  const [addedTotal, setAddedTotal] = useState(0);
-  const [removedTotal, setRemovedTotal] = useState(0);
-  const [errorCount, setErrorCount] = useState(0);
-  const [currentTitle, setCurrentTitle] = useState('');
-  const [lastError, setLastError] = useState<string | null>(null);
-  const [lastDelta, setLastDelta] = useState<DeltaPreview | null>(null);
-  const [finished, setFinished] = useState(false);
+  const [removeMode, setRemoveMode] = useState<'instant' | 'ai'>(
+    () => initialDraft?.removeMode || 'instant'
+  );
+  const [syncToApproved, setSyncToApproved] = useState<boolean>(
+    () => initialDraft?.syncToApproved ?? true
+  );
+  const [addRemovedToBanned, setAddRemovedToBanned] = useState<boolean>(
+    () => initialDraft?.addRemovedToBanned ?? false
+  );
+  const [overwriteSingleFields, setOverwriteSingleFields] = useState<boolean>(
+    () => initialDraft?.overwriteSingleFields ?? true
+  );
+  const [onlyNeeded, setOnlyNeeded] = useState<boolean>(() => initialDraft?.onlyNeeded ?? true);
+  const [batchLimit, setBatchLimit] = useState<number>(() => initialDraft?.batchLimit ?? 0);
+  const [concurrency, setConcurrency] = useState<number>(() => initialDraft?.concurrency ?? 2);
+  const [extraInstructions, setExtraInstructions] = useState<string>(
+    () => initialDraft?.extraInstructions || ''
+  );
   const [instantBusy, setInstantBusy] = useState(false);
+  const [showAllChanges, setShowAllChanges] = useState(false);
+  const [dismissedViewForJobId, setDismissedViewForJobId] = useState<string | null>(null);
 
-  const stopRef = useRef(false);
-  const abortControllersRef = useRef<Set<AbortController>>(new Set());
+  // Persist draft automatically so screen locks / reloads / modal closes NEVER lose typed tags!
+  useEffect(() => {
+    saveTargetedDraft({
+      addTags,
+      addGenres,
+      addIntensities,
+      addEndings,
+      remTags,
+      remGenres,
+      remIntensities,
+      remEndings,
+      customDefs,
+      removeMode,
+      syncToApproved,
+      addRemovedToBanned,
+      overwriteSingleFields,
+      onlyNeeded,
+      batchLimit,
+      concurrency,
+      extraInstructions,
+    });
+  }, [
+    addTags,
+    addGenres,
+    addIntensities,
+    addEndings,
+    remTags,
+    remGenres,
+    remIntensities,
+    remEndings,
+    customDefs,
+    removeMode,
+    syncToApproved,
+    addRemovedToBanned,
+    overwriteSingleFields,
+    onlyNeeded,
+    batchLimit,
+    concurrency,
+    extraInstructions,
+  ]);
+
+  const targetedJob = bgJobs.jobState?.kind === 'targeted' ? bgJobs.jobState : null;
+  const targetedStatus = targetedJob?.summary?.status;
+  const isThisJobActive = isJobActiveStatus(targetedStatus);
+  const isThisJobPaused = targetedStatus === 'paused';
+  const isOtherJobActive =
+    Boolean(bgJobs.jobState && bgJobs.jobState.kind !== 'targeted') &&
+    isJobActiveStatus(bgJobs.jobState?.summary?.status);
+  const isUploadingThis = Boolean(bgJobs.uploadingProgress && bgJobs.jobState?.kind === 'targeted');
+  const showJobPanel =
+    Boolean(targetedJob) &&
+    (isThisJobActive || isThisJobPaused || isUploadingThis || targetedJob?.jobId !== dismissedViewForJobId);
 
   const getAddList = (c: TargetCat): string[] =>
     c === 'tags' ? addTags : c === 'genres' ? addGenres : c === 'intensities' ? addIntensities : addEndings;
@@ -237,7 +276,6 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
 
   const activeAdd = getAddList(cat);
   const activeRem = getRemList(cat);
-
   const totalAddCount = addTags.length + addGenres.length + addIntensities.length + addEndings.length;
   const totalRemCount = remTags.length + remGenres.length + remIntensities.length + remEndings.length;
   const hasAnyTargets = totalAddCount > 0 || totalRemCount > 0;
@@ -274,17 +312,14 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
 
   const sortedPickerItems = useMemo(() => {
     const filter = libPickerFilter.trim().toLowerCase();
-    const list = Array.from(libCounts[cat].values());
-    return list
+    return Array.from(libCounts[cat].values())
       .filter((x) => !filter || x.label.toLowerCase().includes(filter))
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [libCounts, cat, libPickerFilter]);
 
-  const getItemCount = (c: TargetCat, item: string): number => {
-    return libCounts[c].get(normalizeKey(item))?.count || 0;
-  };
+  const getItemCount = (c: TargetCat, item: string): number =>
+    libCounts[c].get(normalizeKey(item))?.count || 0;
 
-  // Get definition (custom override first, else existing profile definition)
   const getEffectiveDef = (c: TargetCat, item: string): string => {
     const low = item.toLowerCase();
     if (Object.prototype.hasOwnProperty.call(customDefs[c], low)) {
@@ -319,8 +354,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
     });
   }, [stories, remTags, remGenres, remIntensities, remEndings]);
 
-  // Compute what AI actually needs to check for a single story
-  const getStoryWork = (s: Story) => {
+  const getStoryWork = (s: Story): BgTargetedStoryWork & { needsWork: boolean } => {
     const tagSet = new Set(s.tags.map(normalizeKey));
     const genreSet = new Set(s.genres.map(normalizeKey));
     const intKey = normalizeKey(s.intensity);
@@ -377,8 +411,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
     };
   };
 
-  const hasAIWorkConfigured =
-    totalAddCount > 0 || (removeMode === 'ai' && totalRemCount > 0);
+  const hasAIWorkConfigured = totalAddCount > 0 || (removeMode === 'ai' && totalRemCount > 0);
 
   const matchingAIStories = useMemo(() => {
     if (!hasAIWorkConfigured) return [];
@@ -426,9 +459,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
   const handleAddDraft = () => {
     const items = parseBatchInput(addDraft);
     if (items.length === 0) return;
-    const nextAdd = mergeUniqueStrings(activeAdd, items);
-    setAddList(cat, nextAdd);
-    // Ensure items aren't simultaneously in Remove list
+    setAddList(cat, mergeUniqueStrings(activeAdd, items));
     const addedLow = new Set(items.map(normalizeKey));
     const filteredRem = activeRem.filter((x) => !addedLow.has(normalizeKey(x)));
     if (filteredRem.length !== activeRem.length) setRemList(cat, filteredRem);
@@ -438,9 +469,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
   const handleRemDraft = () => {
     const items = parseBatchInput(remDraft);
     if (items.length === 0) return;
-    const nextRem = mergeUniqueStrings(activeRem, items);
-    setRemList(cat, nextRem);
-    // Ensure items aren't simultaneously in Add list
+    setRemList(cat, mergeUniqueStrings(activeRem, items));
     const remLow = new Set(items.map(normalizeKey));
     const filteredAdd = activeAdd.filter((x) => !remLow.has(normalizeKey(x)));
     if (filteredAdd.length !== activeAdd.length) setAddList(cat, filteredAdd);
@@ -563,47 +592,15 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
     }
   };
 
-  const handleStop = () => {
-    stopRef.current = true;
-    abortControllersRef.current.forEach((ac) => ac.abort());
-    abortControllersRef.current.clear();
-  };
-
-  const handleStartAIScan = async () => {
+  const launchScan = async (subsetStories: Story[]) => {
     if (needsApiKey) {
       onNotify('Add your AI API key in Settings first.', 'info');
       return;
     }
-    const queue = [...matchingAIStories];
-    if (queue.length === 0) {
-      onNotify('All stories already match your targets — nothing to scan!', 'info');
+    if (isOtherJobActive) {
+      onNotify('Wait for or pause the current Bulk Scan before starting a new job.', 'info');
       return;
     }
-
-    if (syncToApproved && totalAddCount > 0) {
-      persistTargetsToProfile(true, false);
-    }
-
-    stopRef.current = false;
-    onRunningChange(true);
-    setFinished(false);
-    setDoneCount(0);
-    setTotalTarget(queue.length);
-    setUpdatedCount(0);
-    setAddedTotal(0);
-    setRemovedTotal(0);
-    setErrorCount(0);
-    setLastError(null);
-    setLastDelta(null);
-
-    let cursor = 0;
-    let localDone = 0;
-    let localUpdated = 0;
-    let localAdded = 0;
-    let localRemoved = 0;
-    let localErrors = 0;
-    let consecutiveErrors = 0;
-    let autoPaused = false;
 
     const buildDefsFor = (c: TargetCat, items: string[]): Record<string, string> => {
       const out: Record<string, string> = {};
@@ -614,35 +611,34 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
       return out;
     };
 
-    const processOne = async (story: Story) => {
+    const items: BgUploadItem[] = [];
+    const workByStory: Record<string, BgTargetedStoryWork> = {};
+
+    for (const story of subsetStories) {
       const work = getStoryWork(story);
-      if (!work.needsWork) {
-        localDone++;
-        setDoneCount(localDone);
-        return;
-      }
-
-      const ac = new AbortController();
-      abortControllersRef.current.add(ac);
-      setCurrentTitle(story.title);
-
-      try {
-        const samples = prepareStoryText(story.content);
-        const defs = {
-          tags: buildDefsFor('tags', [...work.missingTags, ...work.verifyRemTags]),
-          genres: buildDefsFor('genres', [...work.missingGenres, ...work.verifyRemGenres]),
-          intensities: buildDefsFor('intensities', [...work.needIntensities, ...work.verifyRemIntensities]),
-          endings: buildDefsFor('endings', [...work.needEndings, ...work.verifyRemEndings]),
-        };
-
-        const payload = JSON.stringify({
-          provider: aiSettings.provider,
-          baseUrl: aiSettings.baseUrl,
-          apiKey: aiSettings.apiKey,
-          model: aiSettings.activeModel,
-          temperature: taggingProfile.temperature,
-          title: story.title,
-          author: story.author,
+      if (!work.needsWork) continue;
+      const samples = prepareBgStoryText(story.content);
+      const defs = {
+        tags: buildDefsFor('tags', [...work.missingTags, ...work.verifyRemTags]),
+        genres: buildDefsFor('genres', [...work.missingGenres, ...work.verifyRemGenres]),
+        intensities: buildDefsFor('intensities', [...work.needIntensities, ...work.verifyRemIntensities]),
+        endings: buildDefsFor('endings', [...work.needEndings, ...work.verifyRemEndings]),
+      };
+      workByStory[story.id] = {
+        missingTags: work.missingTags,
+        missingGenres: work.missingGenres,
+        needIntensities: work.needIntensities,
+        needEndings: work.needEndings,
+        verifyRemTags: work.verifyRemTags,
+        verifyRemGenres: work.verifyRemGenres,
+        verifyRemIntensities: work.verifyRemIntensities,
+        verifyRemEndings: work.verifyRemEndings,
+      };
+      items.push({
+        storyId: story.id,
+        title: story.title,
+        author: story.author,
+        payload: {
           fullText: samples.fullText || '',
           opening: samples.opening,
           middle: samples.middle,
@@ -661,248 +657,66 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
             endings: work.verifyRemEndings,
           },
           definitions: defs,
-          customInstructions: extraInstructions.trim(),
           existingTags: story.tags,
           existingGenres: story.genres,
           existingIntensity: story.intensity,
           existingEnding: storyEndingLabel(story) || null,
-        });
+        },
+      });
+    }
 
-        let data: Record<string, unknown> | null = null;
-        let lastReqErr: Error | null = null;
+    if (items.length === 0) {
+      onNotify('All stories already match your targets — nothing to scan!', 'info');
+      return;
+    }
 
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const resp = await fetch('/api/ai/targeted-tags', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: ac.signal,
-              body: payload,
-            });
-            const rawText = await resp.text();
-            let parsedBody: Record<string, unknown> = {};
-            try {
-              parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-            } catch {
-              throw new Error(
-                resp.ok
-                  ? 'Server returned an unexpected non-JSON response.'
-                  : `HTTP ${resp.status}: ${rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || 'Request failed.'}`
-              );
-            }
-            if (!resp.ok) {
-              const errMsg = String(parsedBody.error || `AI request failed (HTTP ${resp.status}).`);
-              const transient =
-                resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
-              if (transient && attempt === 0 && !stopRef.current) {
-                await new Promise((r) => setTimeout(r, resp.status === 429 ? 2500 : 1200));
-                continue;
-              }
-              throw new Error(errMsg);
-            }
-            data = parsedBody;
-            break;
-          } catch (fetchErr) {
-            lastReqErr = fetchErr instanceof Error ? fetchErr : new Error('Network error.');
-            if (stopRef.current || ac.signal.aborted) throw lastReqErr;
-            if (attempt === 0 && /fetch|network|reset|timeout/i.test(lastReqErr.message)) {
-              await new Promise((r) => setTimeout(r, 1500));
-              continue;
-            }
-            throw lastReqErr;
-          }
-        }
-        if (!data) throw lastReqErr || new Error('AI request failed.');
+    if (syncToApproved && totalAddCount > 0) {
+      persistTargetsToProfile(true, false);
+    }
 
-        consecutiveErrors = 0;
-
-        // Strictly allowlisted surgical merge (never alters unrelated tags/genres/preview)
-        const patch: Partial<Story> = {};
-        const delta: DeltaPreview = {
-          title: story.title,
-          addedTags: [],
-          removedTags: [],
-          addedGenres: [],
-          removedGenres: [],
-        };
-
-        // Tags
-        let nextTags = [...story.tags];
-        const allowAddTags = new Set(work.missingTags.map(normalizeKey));
-        const allowRemTags = new Set(work.verifyRemTags.map(normalizeKey));
-
-        if (Array.isArray(data.removeTags) && allowRemTags.size > 0) {
-          const toDrop = new Set(
-            (data.removeTags as string[])
-              .map(normalizeKey)
-              .filter((k) => allowRemTags.has(k))
-          );
-          if (toDrop.size > 0) {
-            const kept: string[] = [];
-            for (const t of nextTags) {
-              if (toDrop.has(normalizeKey(t))) delta.removedTags.push(t);
-              else kept.push(t);
-            }
-            nextTags = kept;
-          }
-        }
-        if (Array.isArray(data.addTags) && allowAddTags.size > 0) {
-          const existingSet = new Set(nextTags.map(normalizeKey));
-          for (const rawTag of data.addTags as string[]) {
-            const canonical = work.missingTags.find(
-              (m) => normalizeKey(m) === normalizeKey(rawTag)
-            );
-            if (!canonical) continue;
-            if (!existingSet.has(normalizeKey(canonical))) {
-              existingSet.add(normalizeKey(canonical));
-              nextTags.push(canonical);
-              delta.addedTags.push(canonical);
-            }
-          }
-        }
-        if (delta.addedTags.length > 0 || delta.removedTags.length > 0) {
-          patch.tags = nextTags;
-        }
-
-        // Genres
-        let nextGenres = [...story.genres];
-        const allowAddGenres = new Set(work.missingGenres.map(normalizeKey));
-        const allowRemGenres = new Set(work.verifyRemGenres.map(normalizeKey));
-
-        if (Array.isArray(data.removeGenres) && allowRemGenres.size > 0) {
-          const toDrop = new Set(
-            (data.removeGenres as string[])
-              .map(normalizeKey)
-              .filter((k) => allowRemGenres.has(k))
-          );
-          if (toDrop.size > 0) {
-            const kept: string[] = [];
-            for (const g of nextGenres) {
-              if (toDrop.has(normalizeKey(g))) delta.removedGenres.push(g);
-              else kept.push(g);
-            }
-            nextGenres = kept;
-          }
-        }
-        if (Array.isArray(data.addGenres) && allowAddGenres.size > 0) {
-          const existingSet = new Set(nextGenres.map(normalizeKey));
-          for (const rawG of data.addGenres as string[]) {
-            const canonical = work.missingGenres.find(
-              (m) => normalizeKey(m) === normalizeKey(rawG)
-            );
-            if (!canonical) continue;
-            if (!existingSet.has(normalizeKey(canonical))) {
-              existingSet.add(normalizeKey(canonical));
-              nextGenres.push(canonical);
-              delta.addedGenres.push(canonical);
-            }
-          }
-        }
-        if (delta.addedGenres.length > 0 || delta.removedGenres.length > 0) {
-          patch.genres = nextGenres;
-        }
-
-        // Intensity
-        if (data.addIntensity && work.needIntensities.length > 0) {
-          const matched = work.needIntensities.find(
-            (x) => normalizeKey(x) === normalizeKey(String(data.addIntensity))
-          );
-          if (matched && normalizeKey(matched) !== normalizeKey(story.intensity)) {
-            patch.intensity = matched;
-            delta.intensityChange = `${story.intensity || 'None'} → ${matched}`;
-          }
-        } else if (data.clearIntensity && work.verifyRemIntensities.length > 0 && story.intensity) {
-          patch.intensity = null;
-          delta.intensityChange = `${story.intensity} → (cleared)`;
-        }
-
-        // Ending
-        if (data.addEnding && work.needEndings.length > 0) {
-          const rawLabel = endingDisplayLabel(String(data.addEnding));
-          const matched = work.needEndings.find(
-            (x) => normalizeKey(x) === normalizeKey(rawLabel)
-          );
-          if (matched) {
-            const nextId = endingValueToId(matched);
-            if (nextId && normalizeKey(story.endingType) !== normalizeKey(nextId)) {
-              patch.endingType = nextId;
-              delta.endingChange = `${storyEndingLabel(story) || 'None'} → ${matched}`;
-            }
-          }
-        } else if (data.clearEnding && work.verifyRemEndings.length > 0 && story.endingType) {
-          delta.endingChange = `${storyEndingLabel(story)} → (cleared)`;
-          patch.endingType = null;
-        }
-
-        if (Object.keys(patch).length > 0) {
-          await archivistDB.updateStoryMeta(story.id, patch);
-          localUpdated++;
-          localAdded +=
-            delta.addedTags.length +
-            delta.addedGenres.length +
-            (patch.intensity ? 1 : 0) +
-            (patch.endingType ? 1 : 0);
-          localRemoved +=
-            delta.removedTags.length +
-            delta.removedGenres.length +
-            (patch.intensity === null ? 1 : 0) +
-            (patch.endingType === null ? 1 : 0);
-          setUpdatedCount(localUpdated);
-          setAddedTotal(localAdded);
-          setRemovedTotal(localRemoved);
-          setLastDelta(delta);
-        }
-      } catch (err) {
-        if (!stopRef.current) {
-          localErrors++;
-          consecutiveErrors++;
-          setErrorCount(localErrors);
-          const msg = err instanceof Error ? err.message : 'Request failed.';
-          setLastError(
-            consecutiveErrors >= 15
-              ? `Auto-paused after ${consecutiveErrors} consecutive errors. Last error: ${msg}`
-              : msg
-          );
-          if (consecutiveErrors >= 15) {
-            autoPaused = true;
-            stopRef.current = true;
-            abortControllersRef.current.forEach((ctrl) => ctrl.abort());
-            abortControllersRef.current.clear();
-          }
-        }
-      } finally {
-        abortControllersRef.current.delete(ac);
-        localDone++;
-        setDoneCount(localDone);
-        if (localDone % 8 === 0) onRefreshStories().catch(() => undefined);
-      }
-    };
-
-    const worker = async () => {
-      while (!stopRef.current) {
-        const idx = cursor++;
-        if (idx >= queue.length) break;
-        await processOne(queue[idx]);
-      }
-    };
-
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
-    );
-    await onRefreshStories();
-    onRunningChange(false);
-    setFinished(true);
-    onNotify(
-      autoPaused
-        ? `Paused after 15 errors in a row — updated ${localUpdated} stories (+${localAdded} / −${localRemoved}).`
-        : stopRef.current
-        ? `Stopped — updated ${localUpdated} stories (+${localAdded} / −${localRemoved}).`
-        : `Done! Updated ${localUpdated} stories (+${localAdded} added, −${localRemoved} removed). Other tags untouched.`,
-      localErrors === 0 || localUpdated > 0 ? 'success' : 'error'
-    );
+    setDismissedViewForJobId(null);
+    await bgJobs.startBackgroundJob({
+      kind: 'targeted',
+      label: `Add/Remove (${items.length})`,
+      concurrency,
+      sharedConfig: {
+        temperature: taggingProfile.temperature,
+        customInstructions: extraInstructions.trim(),
+      },
+      items,
+      targetedWorkByStory: workByStory,
+      targetedSummary: {
+        addTags: [...addTags],
+        addGenres: [...addGenres],
+        addIntensities: [...addIntensities],
+        addEndings: [...addEndings],
+        remTags: [...remTags],
+        remGenres: [...remGenres],
+        remIntensities: [...remIntensities],
+        remEndings: [...remEndings],
+      },
+    });
   };
 
-  const pct = totalTarget > 0 ? Math.round((doneCount / totalTarget) * 100) : 0;
+  const handleRetryFailed = () => {
+    if (!targetedJob || targetedJob.failedStories.length === 0) return;
+    const failedIds = new Set(targetedJob.failedStories.map((f) => f.storyId));
+    const subset = stories.filter((s) => failedIds.has(s.id));
+    if (subset.length === 0) {
+      onNotify('Could not find those failed stories in library.', 'info');
+      return;
+    }
+    launchScan(subset);
+  };
+
+  const totalTarget =
+    bgJobs.uploadingProgress?.total || targetedJob?.summary?.totalExpected || 0;
+  const doneCount = targetedJob?.summary?.doneCount || 0;
+  const pct = totalTarget > 0 ? Math.min(100, Math.round((doneCount / totalTarget) * 100)) : 0;
+  const currentTitles = targetedJob?.summary?.currentTitles || [];
+  const itemCountsEntries = targetedJob
+    ? Object.entries(targetedJob.itemCounts).sort((a, b) => b[1] - a[1])
+    : [];
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -926,9 +740,235 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
           </div>
         )}
 
+        {/* LIVE BACKGROUND JOB / LAST REPORT PANEL */}
+        {showJobPanel && targetedJob && (
+          <div className="p-4 rounded-2xl bg-[#16161a] border border-[#f5b800]/35 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                {isThisJobActive || isUploadingThis ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 text-[#f5b800] animate-spin" />
+                    {isUploadingThis
+                      ? `Uploading queue (${bgJobs.uploadingProgress?.sent}/${bgJobs.uploadingProgress?.total})...`
+                      : 'Running on Server (Background)'}
+                  </>
+                ) : isThisJobPaused ? (
+                  <>
+                    <Pause className="w-3.5 h-3.5 text-amber-300" />
+                    Paused — Progress Saved
+                  </>
+                ) : targetedStatus === 'cancelled' ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-zinc-400" />
+                    Stopped — Saved Changes Kept
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400" />
+                    Last Targeted Scan Report
+                  </>
+                )}
+              </span>
+              <span className="text-[11px] text-zinc-400 tabular-nums">
+                {doneCount} / {totalTarget} ({pct}%)
+              </span>
+            </div>
+
+            {(isThisJobActive || isUploadingThis) && (
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/30 text-[11px] text-emerald-200">
+                <span className="flex items-center gap-1.5">
+                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  {isUploadingThis
+                    ? 'Keep open for a moment while uploading stories...'
+                    : 'Safe to lock screen or switch apps — runs on server!'}
+                </span>
+                <button
+                  type="button"
+                  onClick={bgJobs.toggleWakeLock}
+                  className={`shrink-0 px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
+                    bgJobs.wakeLockActive
+                      ? 'bg-[#f5b800] text-black border-[#f5b800]'
+                      : 'bg-[#18181b] text-zinc-300 border-[#2c2c31]'
+                  }`}
+                >
+                  <Sun className="w-3 h-3" />
+                  {bgJobs.wakeLockActive ? 'Awake ON' : 'Keep Awake'}
+                </button>
+              </div>
+            )}
+
+            <div className="w-full h-2.5 rounded-full bg-[#222227] overflow-hidden border border-[#2c2c31]">
+              <div
+                className={`h-full transition-all duration-200 ${
+                  targetedStatus === 'completed' ? 'bg-emerald-400' : isThisJobPaused ? 'bg-amber-400' : 'bg-[#f5b800]'
+                }`}
+                style={{
+                  width: `${
+                    isUploadingThis && bgJobs.uploadingProgress && bgJobs.uploadingProgress.total > 0
+                      ? Math.round((bgJobs.uploadingProgress.sent / bgJobs.uploadingProgress.total) * 100)
+                      : pct
+                  }%`,
+                }}
+              />
+            </div>
+
+            {isThisJobActive && currentTitles.length > 0 && (
+              <p className="text-[11px] text-zinc-400 truncate">
+                Checking: {currentTitles.join(' · ')}
+              </p>
+            )}
+
+            <div className="grid grid-cols-4 gap-2">
+              <div className="p-2 rounded-xl bg-[#111114] border border-[#26262a] text-center">
+                <div className="text-sm font-extrabold text-white tabular-nums">{targetedJob.updatedCount}</div>
+                <div className="text-[10px] text-zinc-400">Updated</div>
+              </div>
+              <div className="p-2 rounded-xl bg-[#111114] border border-[#26262a] text-center">
+                <div className="text-sm font-extrabold text-emerald-400 tabular-nums">+{targetedJob.addedTotal}</div>
+                <div className="text-[10px] text-zinc-400">Added</div>
+              </div>
+              <div className="p-2 rounded-xl bg-[#111114] border border-[#26262a] text-center">
+                <div className="text-sm font-extrabold text-red-400 tabular-nums">−{targetedJob.removedTotal}</div>
+                <div className="text-[10px] text-zinc-400">Removed</div>
+              </div>
+              <div className="p-2 rounded-xl bg-[#111114] border border-[#26262a] text-center">
+                <div className="text-sm font-extrabold text-amber-300 tabular-nums">{targetedJob.errorCount}</div>
+                <div className="text-[10px] text-zinc-400">Errors</div>
+              </div>
+            </div>
+
+            {/* Per-tag exact results summary */}
+            {itemCountsEntries.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Exact Changes By Item
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {itemCountsEntries.map(([key, count]) => {
+                    const isAdd = key.startsWith('+');
+                    const label = key.slice(1);
+                    return (
+                      <span
+                        key={key}
+                        className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${
+                          isAdd
+                            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                            : 'bg-red-950/60 border-red-500/40 text-red-200'
+                        }`}
+                      >
+                        {isAdd ? '+' : '−'} {label}: {count}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Recent updated stories log */}
+            {targetedJob.recentChanges.length > 0 && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowAllChanges((v) => !v)}
+                  className="text-[10px] font-bold uppercase tracking-wider text-[#f5b800] flex items-center gap-1"
+                >
+                  {showAllChanges ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  Updated Stories Log ({targetedJob.recentChanges.length})
+                </button>
+                <div className={`space-y-1.5 ${showAllChanges ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
+                  {(showAllChanges ? targetedJob.recentChanges : targetedJob.recentChanges.slice(0, 2)).map(
+                    (ch) => (
+                      <div
+                        key={`${ch.storyId}-${ch.at}`}
+                        className="p-2.5 rounded-xl bg-[#111114] border border-[#26262a] space-y-1"
+                      >
+                        <div className="text-[11px] font-bold text-white truncate">{ch.title}</div>
+                        <div className="flex flex-wrap gap-1 text-[10px]">
+                          {ch.addedTags?.map((t) => (
+                            <span
+                              key={`at-${t}`}
+                              className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/35 text-emerald-200"
+                            >
+                              + {t}
+                            </span>
+                          ))}
+                          {ch.removedTags?.map((t) => (
+                            <span
+                              key={`rt-${t}`}
+                              className="px-1.5 py-0.5 rounded bg-red-950/70 border border-red-500/35 text-red-200 line-through"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                          {ch.addedGenres?.map((g) => (
+                            <span
+                              key={`ag-${g}`}
+                              className="px-1.5 py-0.5 rounded bg-sky-950/70 border border-sky-500/35 text-sky-200"
+                            >
+                              + Genre: {g}
+                            </span>
+                          ))}
+                          {ch.removedGenres?.map((g) => (
+                            <span
+                              key={`rg-${g}`}
+                              className="px-1.5 py-0.5 rounded bg-red-950/70 border border-red-500/35 text-red-200 line-through"
+                            >
+                              Genre: {g}
+                            </span>
+                          ))}
+                          {ch.intensityChange && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/35 text-amber-200">
+                              {ch.intensityChange}
+                            </span>
+                          )}
+                          {ch.endingChange && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/35 text-indigo-200">
+                              {ch.endingChange}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(targetedJob.autoPausedReason || targetedJob.lastError) && (
+              <div className="p-2.5 rounded-xl bg-red-950/40 border border-red-500/40 text-[11px] text-red-200">
+                {targetedJob.autoPausedReason || `Last error: ${targetedJob.lastError}`}
+              </div>
+            )}
+
+            {!isThisJobActive && !isUploadingThis && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {targetedJob.failedStories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRetryFailed}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Retry Failed ({targetedJob.failedStories.length})
+                  </button>
+                )}
+                {!isThisJobPaused && (
+                  <button
+                    type="button"
+                    onClick={() => setDismissedViewForJobId(targetedJob.jobId)}
+                    className="px-3 py-1.5 rounded-lg bg-[#222227] border border-[#32323a] text-zinc-300 text-[11px] font-semibold"
+                  >
+                    Hide Report
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] text-xs text-zinc-300 leading-relaxed">
-          <strong className="text-[#f5b800]">Surgical update — never overwrites your hard work.</strong>{' '}
-          Add specific tags, genres, intensities, or endings you missed, or remove unwanted ones across your entire library while keeping every other tag &amp; preview 100% untouched.
+          <strong className="text-[#f5b800]">Auto-saved &amp; runs in background.</strong>{' '}
+          Your target lists never vanish if you lock your phone or close this window — and scans keep running on the server even with your screen off.
         </div>
 
         {/* Category selector pills */}
@@ -940,7 +980,6 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
               <button
                 key={c}
                 type="button"
-                disabled={running}
                 onClick={() => {
                   setCat(c);
                   setEditingDefKey(null);
@@ -963,7 +1002,8 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
           })}
         </div>
 
-        {!running && !finished && (
+        {/* Target Editor (always visible unless actively running this job so user can see what's queued) */}
+        {!isThisJobActive && !isUploadingThis && (
           <>
             {/* ADD SECTION */}
             <div className="p-3.5 rounded-xl bg-[#161916] border border-emerald-500/30 space-y-3">
@@ -998,7 +1038,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
                   className="w-full h-9 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add to scan list
+                  Add to scan list (auto-saved)
                 </button>
               </div>
 
@@ -1019,7 +1059,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
                           }`}
                         >
                           <span className="font-semibold">{item}</span>
-                          <span className="text-[10px] text-emerald-400/80 tabular-nums">({have})</span>
+                          <span className="text-[10px] text-emerald-400/80 tabular-nums">({have} have)</span>
                           <button
                             type="button"
                             title="Optional rule / meaning for AI"
@@ -1127,7 +1167,6 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
                 </button>
               </div>
 
-              {/* Pick directly from library */}
               <div>
                 <button
                   type="button"
@@ -1285,7 +1324,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
               <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#f5b800] flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> Targeted AI Scan Queue
+                    <Sparkles className="w-3.5 h-3.5" /> Background AI Queue
                   </span>
                   <span className="text-[11px] text-zinc-400 tabular-nums">
                     {totalNeededCount} need scan
@@ -1293,35 +1332,6 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
                       ? ` · ${stories.length - totalNeededCount} skipped`
                       : ''}
                   </span>
-                </div>
-
-                {/* Active queue summary chips */}
-                <div className="flex flex-wrap gap-1 text-[10px]">
-                  {addTags.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                      + {addTags.length} tag{addTags.length > 1 ? 's' : ''}
-                    </span>
-                  )}
-                  {addGenres.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                      + {addGenres.length} genre{addGenres.length > 1 ? 's' : ''}
-                    </span>
-                  )}
-                  {addIntensities.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                      + {addIntensities.length} intensity
-                    </span>
-                  )}
-                  {addEndings.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                      + {addEndings.length} ending
-                    </span>
-                  )}
-                  {removeMode === 'ai' && totalRemCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-amber-950/50 border border-[#f5b800]/40 text-amber-200">
-                      Audit − {totalRemCount} item{totalRemCount > 1 ? 's' : ''}
-                    </span>
-                  )}
                 </div>
 
                 <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
@@ -1365,6 +1375,7 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
                       <option value={1}>Safe (1 at a time)</option>
                       <option value={2}>Balanced (2 at a time)</option>
                       <option value={3}>Fast (3 at a time)</option>
+                      <option value={4}>Turbo (4 at a time)</option>
                     </select>
                   </div>
                 </div>
@@ -1380,165 +1391,66 @@ export const TargetedUpdateTab: React.FC<TargetedUpdateTabProps> = ({
             )}
           </>
         )}
-
-        {/* LIVE PROGRESS & RESULTS */}
-        {(running || finished) && (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-white flex items-center gap-1.5">
-                  {running ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 text-[#f5b800] animate-spin" />
-                      Scanning for targeted updates...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4 text-emerald-400" />
-                      {stopRef.current ? 'Paused — Changes Saved' : 'Targeted Scan Complete'}
-                    </>
-                  )}
-                </span>
-                <span className="text-zinc-400 tabular-nums">
-                  {doneCount} / {totalTarget} ({pct}%)
-                </span>
-              </div>
-              <div className="w-full h-2.5 rounded-full bg-[#1c1c20] overflow-hidden border border-[#2c2c31]">
-                <div
-                  className="h-full bg-[#f5b800] transition-all duration-200"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              {running && currentTitle && (
-                <p className="text-[11px] text-zinc-400 truncate">Checking: {currentTitle}</p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-4 gap-2">
-              <div className="p-2.5 rounded-xl bg-[#18181b] border border-[#26262a] text-center">
-                <div className="text-base font-extrabold text-white tabular-nums">{updatedCount}</div>
-                <div className="text-[10px] text-zinc-400">Updated</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#18181b] border border-[#26262a] text-center">
-                <div className="text-base font-extrabold text-emerald-400 tabular-nums">+{addedTotal}</div>
-                <div className="text-[10px] text-zinc-400">Added</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#18181b] border border-[#26262a] text-center">
-                <div className="text-base font-extrabold text-red-400 tabular-nums">−{removedTotal}</div>
-                <div className="text-[10px] text-zinc-400">Removed</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#18181b] border border-[#26262a] text-center">
-                <div className="text-base font-extrabold text-amber-300 tabular-nums">{errorCount}</div>
-                <div className="text-[10px] text-zinc-400">Errors</div>
-              </div>
-            </div>
-
-            {lastDelta && (
-              <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#f5b800]">
-                  Latest Updated Story
-                </div>
-                <div className="text-xs font-bold text-white line-clamp-1">{lastDelta.title}</div>
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  {lastDelta.addedTags.map((t) => (
-                    <span
-                      key={`at-${t}`}
-                      className="px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 font-semibold"
-                    >
-                      + {t}
-                    </span>
-                  ))}
-                  {lastDelta.removedTags.map((t) => (
-                    <span
-                      key={`rt-${t}`}
-                      className="px-2 py-0.5 rounded-md bg-red-950/60 border border-red-500/40 text-red-200 line-through"
-                    >
-                      {t}
-                    </span>
-                  ))}
-                  {lastDelta.addedGenres.map((g) => (
-                    <span
-                      key={`ag-${g}`}
-                      className="px-2 py-0.5 rounded-md bg-sky-950/60 border border-sky-500/40 text-sky-200"
-                    >
-                      + Genre: {g}
-                    </span>
-                  ))}
-                  {lastDelta.removedGenres.map((g) => (
-                    <span
-                      key={`rg-${g}`}
-                      className="px-2 py-0.5 rounded-md bg-red-950/60 border border-red-500/40 text-red-200 line-through"
-                    >
-                      Genre: {g}
-                    </span>
-                  ))}
-                  {lastDelta.intensityChange && (
-                    <span className="px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-500/40 text-amber-200">
-                      Intensity: {lastDelta.intensityChange}
-                    </span>
-                  )}
-                  {lastDelta.endingChange && (
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-950/60 border border-indigo-500/40 text-indigo-200">
-                      Ending: {lastDelta.endingChange}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[10px] text-zinc-500">
-                  All other tags, genres &amp; previews on this story were left untouched.
-                </p>
-              </div>
-            )}
-
-            {lastError && (
-              <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/40 text-[11px] text-red-200">
-                Last error: {lastError}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Sticky Footer */}
       <div className="px-5 py-4 border-t border-[#222226] bg-[#101012]">
-        {running ? (
-          <button
-            type="button"
-            onClick={handleStop}
-            className="w-full h-11 rounded-xl bg-red-600/90 hover:bg-red-600 text-white font-bold text-sm flex items-center justify-center gap-2"
-          >
-            <Square className="w-4 h-4 fill-current" />
-            Stop &amp; Keep Changes
-          </button>
-        ) : finished ? (
-          <div className="flex gap-2.5">
+        {isThisJobActive || isUploadingThis ? (
+          <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => {
-                setFinished(false);
-                stopRef.current = false;
-              }}
-              className="flex-1 h-11 rounded-xl bg-[#18181b] border border-[#2c2c31] text-white font-semibold text-sm"
+              disabled={isUploadingThis}
+              onClick={bgJobs.pauseJob}
+              className="flex-1 h-11 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
-              Adjust Targets
+              <Pause className="w-4 h-4 fill-current" />
+              Pause
+            </button>
+            <button
+              type="button"
+              onClick={bgJobs.cancelJob}
+              className="px-4 h-11 rounded-xl bg-red-600/85 hover:bg-red-600 text-white font-bold text-sm flex items-center justify-center gap-1.5"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              Stop
             </button>
             <button
               type="button"
               onClick={onCloseModal}
-              className="flex-1 h-11 rounded-xl bg-[#f5b800] text-black font-bold text-sm"
+              className="px-4 h-11 rounded-xl bg-[#1e1e24] border border-[#32323a] text-zinc-200 font-semibold text-xs"
             >
-              Done
+              Run in BG
+            </button>
+          </div>
+        ) : isThisJobPaused && targetedJob ? (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={bgJobs.resumeJob}
+              className="flex-1 h-11 rounded-xl bg-[#f5b800] hover:bg-[#facc15] text-black font-bold text-sm flex items-center justify-center gap-1.5"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              Resume Scan
+            </button>
+            <button
+              type="button"
+              onClick={bgJobs.cancelJob}
+              className="px-4 h-11 rounded-xl bg-red-600/85 text-white font-bold text-sm"
+            >
+              Stop
             </button>
           </div>
         ) : hasAIWorkConfigured ? (
           <button
             type="button"
-            disabled={matchingAIStories.length === 0 || needsApiKey}
-            onClick={handleStartAIScan}
+            disabled={matchingAIStories.length === 0 || needsApiKey || isOtherJobActive}
+            onClick={() => launchScan(matchingAIStories)}
             className="w-full h-11 rounded-xl bg-[#f5b800] text-black font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40 hover:bg-[#facc15]"
           >
             <Play className="w-4 h-4 fill-current" />
-            Scan &amp; Update ({matchingAIStories.length}{' '}
-            {matchingAIStories.length === 1 ? 'story' : 'stories'})
+            {isOtherJobActive
+              ? 'Bulk Scan currently running...'
+              : `Start Background Scan (${matchingAIStories.length} ${matchingAIStories.length === 1 ? 'story' : 'stories'})`}
           </button>
         ) : (
           <button

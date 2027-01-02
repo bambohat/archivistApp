@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Sparkles,
   X,
   Play,
   Square,
+  Pause,
   Loader2,
   Check,
   AlertCircle,
@@ -14,21 +15,23 @@ import {
   RotateCcw,
   BookOpen,
   Target,
+  Sun,
+  Smartphone,
 } from 'lucide-react';
 import type { AISettings, Story, TaggingProfile } from '../types/archive';
 import { archivistDB } from '../db/database';
 import {
-  cleanCompletePreview,
   computeLibraryTagUnification,
   DEFAULT_TAGGING_PROFILE,
   endingDisplayLabel,
-  endingValueToId,
-  normalizeGenresWithProfile,
-  normalizeTagsWithProfile,
-  resolveCanonicalFromList,
 } from '../utils/tagTaxonomy';
 import { ConfirmDialog } from './ConfirmDialog';
-import { TargetedUpdateTab } from './TargetedUpdateTab';
+import { TargetedUpdateTab, type BgJobsController } from './TargetedUpdateTab';
+import {
+  isJobActiveStatus,
+  prepareBgStoryText,
+  type BgUploadItem,
+} from '../utils/backgroundJobs';
 
 interface AutoTagModalProps {
   open: boolean;
@@ -36,6 +39,7 @@ interface AutoTagModalProps {
   stories: Story[];
   aiSettings: AISettings;
   taggingProfile: TaggingProfile;
+  bgJobs: BgJobsController;
   onChangeTaggingProfile: (next: TaggingProfile) => void;
   onClose: () => void;
   onOpenSettings: () => void;
@@ -45,49 +49,13 @@ interface AutoTagModalProps {
 
 type ScopeMode = 'missing_any' | 'untagged' | 'no_preview' | 'no_ending' | 'all';
 
-interface LastResultPreview {
-  title: string;
-  tags: string[];
-  genres: string[];
-  intensity: string | null;
-  endingType: string | null;
-  preview: string;
-}
-
-const MAX_AUTOTAG_CHARS = 450000;
-
-function sampleStoryText(content: string): {
-  fullText?: string;
-  opening: string;
-  middle: string;
-  later: string;
-  ending: string;
-} {
-  const clean = (content || '').trim();
-  if (clean.length <= MAX_AUTOTAG_CHARS) {
-    return {
-      fullText: clean,
-      opening: '',
-      middle: '',
-      later: '',
-      ending: '',
-    };
-  }
-  const opening = clean.slice(0, 140000);
-  const midStart = Math.max(140000, Math.floor(clean.length * 0.38));
-  const middle = clean.slice(midStart, midStart + 110000);
-  const lateStart = Math.max(midStart + 110000, Math.floor(clean.length * 0.66));
-  const later = clean.slice(lateStart, lateStart + 90000);
-  const ending = clean.slice(-110000);
-  return { opening, middle, later, ending };
-}
-
 export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   open,
   initialTab = 'scan',
   stories,
   aiSettings,
   taggingProfile,
+  bgJobs,
   onChangeTaggingProfile,
   onClose,
   onOpenSettings,
@@ -95,7 +63,6 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   onNotify,
 }) => {
   const [tab, setTab] = useState<'scan' | 'patch' | 'rules' | 'unify'>(initialTab);
-  const [patchRunning, setPatchRunning] = useState(false);
   const [scope, setScope] = useState<ScopeMode>('missing_any');
   const [batchLimit, setBatchLimit] = useState<number>(50); // 0 = all
   const [concurrency, setConcurrency] = useState<number>(2);
@@ -107,16 +74,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   const [wantIntensity, setWantIntensity] = useState(true);
   const [wantEnding, setWantEnding] = useState(true);
   const [replaceExisting, setReplaceExisting] = useState(true);
-
-  const [running, setRunning] = useState(false);
-  const [doneCount, setDoneCount] = useState(0);
-  const [taggedCount, setTaggedCount] = useState(0);
-  const [errorCount, setErrorCount] = useState(0);
-  const [totalTarget, setTotalTarget] = useState(0);
-  const [currentTitle, setCurrentTitle] = useState('');
-  const [lastPreview, setLastPreview] = useState<LastResultPreview | null>(null);
-  const [lastError, setLastError] = useState<string | null>(null);
-  const [finished, setFinished] = useState(false);
+  const [dismissedBulkViewId, setDismissedBulkViewId] = useState<string | null>(null);
 
   // Rules tab drafts
   const [newCanonicalTag, setNewCanonicalTag] = useState('');
@@ -148,9 +106,6 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     requireAcknowledge?: boolean;
     onConfirm: () => void | Promise<void>;
   } | null>(null);
-
-  const stopRef = useRef(false);
-  const abortControllersRef = useRef<Set<AbortController>>(new Set());
 
   React.useEffect(() => {
     if (open) setTab(initialTab);
@@ -205,13 +160,20 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     onChangeTaggingProfile({ ...taggingProfile, ...patch });
   };
 
-  const handleStop = () => {
-    stopRef.current = true;
-    abortControllersRef.current.forEach((ac) => ac.abort());
-    abortControllersRef.current.clear();
-  };
+  const activeJob = bgJobs.jobState;
+  const bulkJob = activeJob?.kind === 'autotag' ? activeJob : null;
+  const bulkStatus = bulkJob?.summary?.status;
+  const bulkUploading = bgJobs.uploadingProgress !== null && activeJob?.kind === 'autotag';
+  const bulkActive = Boolean(bulkJob && isJobActiveStatus(bulkStatus));
+  const bulkPaused = bulkStatus === 'paused';
+  const otherJobActive = Boolean(
+    activeJob &&
+      activeJob.kind === 'targeted' &&
+      (isJobActiveStatus(activeJob.summary?.status) || bgJobs.uploadingProgress !== null)
+  );
+  const showBulkJobPanel = Boolean(bulkJob && bulkJob.jobId !== dismissedBulkViewId);
 
-  const handleStart = async () => {
+  const launchBulkJob = async (queue: Story[]) => {
     if (needsApiKey) {
       onNotify('Add your AI API key in Settings first.', 'info');
       return;
@@ -220,47 +182,28 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
       onNotify('Select at least one field to auto-fill.', 'info');
       return;
     }
-    const queue = [...targetStories];
     if (queue.length === 0) {
       onNotify('No stories match that filter.', 'info');
       return;
     }
+    if (otherJobActive) {
+      onNotify('Wait for the Add/Remove background scan to finish or pause it first.', 'info');
+      return;
+    }
 
-    stopRef.current = false;
-    setRunning(true);
-    setFinished(false);
-    setDoneCount(0);
-    setTaggedCount(0);
-    setErrorCount(0);
-    setTotalTarget(queue.length);
-    setLastError(null);
-    setLastPreview(null);
+    const items: BgUploadItem[] = queue.map((story) => {
+      const samples = prepareBgStoryText(story.content);
+      const needTags = wantTags && (replaceExisting || story.tags.length === 0);
+      const needPreview = wantPreview && (replaceExisting || !story.aiPreview?.trim());
+      const needGenres = wantGenres && (replaceExisting || story.genres.length === 0);
+      const needIntensity = wantIntensity && (replaceExisting || !story.intensity);
+      const needEnding = wantEnding && (replaceExisting || !story.endingType);
 
-    let cursor = 0;
-    let localDone = 0;
-    let localTagged = 0;
-    let localErrors = 0;
-    let consecutiveErrors = 0;
-    let autoPaused = false;
-
-    const processOne = async (story: Story) => {
-      const ac = new AbortController();
-      abortControllersRef.current.add(ac);
-      setCurrentTitle(story.title);
-
-      try {
-        const samples = sampleStoryText(story.content);
-        const needTags = wantTags && (replaceExisting || story.tags.length === 0);
-        const needPreview = wantPreview && (replaceExisting || !story.aiPreview?.trim());
-        const needGenres = wantGenres && (replaceExisting || story.genres.length === 0);
-        const needIntensity = wantIntensity && (replaceExisting || !story.intensity);
-        const needEnding = wantEnding && (replaceExisting || !story.endingType);
-
-        const payload = JSON.stringify({
-          provider: aiSettings.provider,
-          baseUrl: aiSettings.baseUrl,
-          apiKey: aiSettings.apiKey,
-          model: aiSettings.activeModel,
+      return {
+        storyId: story.id,
+        title: story.title,
+        author: story.author,
+        payload: {
           title: story.title,
           author: story.author,
           fullText: samples.fullText || '',
@@ -274,185 +217,41 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           wantGenres: needGenres || wantGenres,
           wantIntensity: needIntensity || wantIntensity,
           wantEnding: needEnding || wantEnding,
-          taggingProfile,
-        });
+        },
+      };
+    });
 
-        let data: Record<string, unknown> | null = null;
-        let lastReqErr: Error | null = null;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const resp = await fetch('/api/ai/autotag', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: ac.signal,
-              body: payload,
-            });
-            const rawText = await resp.text();
-            let parsedBody: Record<string, unknown> = {};
-            try {
-              parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-            } catch {
-              throw new Error(
-                resp.ok
-                  ? 'Server returned an unexpected non-JSON response.'
-                  : `HTTP ${resp.status}: ${rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || 'Request failed.'}`
-              );
-            }
-            if (!resp.ok) {
-              const errMsg = String(parsedBody.error || `AI request failed (HTTP ${resp.status}).`);
-              const transient = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
-              if (transient && attempt === 0 && !stopRef.current) {
-                await new Promise((r) => setTimeout(r, resp.status === 429 ? 2500 : 1200));
-                continue;
-              }
-              throw new Error(errMsg);
-            }
-            data = parsedBody;
-            break;
-          } catch (reqErr) {
-            if (ac.signal.aborted || stopRef.current) throw reqErr;
-            lastReqErr = reqErr instanceof Error ? reqErr : new Error('AI request failed.');
-            if (attempt === 0 && /429|rate limit|timed out|502|503|504|network/i.test(lastReqErr.message)) {
-              await new Promise((r) => setTimeout(r, 1500));
-              continue;
-            }
-            throw lastReqErr;
-          }
-        }
-        if (!data) throw lastReqErr || new Error('AI request failed.');
+    setDismissedBulkViewId(null);
+    await bgJobs.startBackgroundJob({
+      kind: 'autotag',
+      label: `Bulk Auto-Tag (${queue.length})`,
+      concurrency,
+      sharedConfig: { taggingProfile },
+      items,
+      autotagConfig: {
+        wantTags,
+        wantPreview,
+        wantGenres,
+        wantIntensity,
+        wantEnding,
+        replaceExisting,
+      },
+    });
+  };
 
-        const patch: Partial<Story> = { aiTaggedAt: Date.now() };
-        let finalTags = story.tags;
-        let finalGenres = story.genres;
-        let finalIntensity = story.intensity;
-        let finalEnding = story.endingType;
+  const handleStart = async () => {
+    await launchBulkJob([...targetStories]);
+  };
 
-        if (wantTags && Array.isArray(data.tags) && data.tags.length > 0) {
-          const cleanIncoming = normalizeTagsWithProfile(data.tags as string[], taggingProfile);
-          if (!replaceExisting && story.tags.length > 0) {
-            const seen = new Set(story.tags.map((t) => t.toLowerCase()));
-            const merged = [...story.tags];
-            for (const t of cleanIncoming) {
-              if (!seen.has(t.toLowerCase())) {
-                seen.add(t.toLowerCase());
-                merged.push(t);
-              }
-            }
-            finalTags = merged.slice(0, Math.max(taggingProfile.maxTags, 10));
-          } else {
-            finalTags = cleanIncoming;
-          }
-          if (finalTags.length > 0) patch.tags = finalTags;
-        }
-
-        if (wantPreview && typeof data.preview === 'string' && data.preview.trim()) {
-          if (replaceExisting || !story.aiPreview?.trim()) {
-            patch.aiPreview = cleanCompletePreview(data.preview.trim(), taggingProfile.previewMaxChars + 20);
-          }
-        }
-
-        if (wantGenres && Array.isArray(data.genres) && data.genres.length > 0) {
-          const cleanGenres = normalizeGenresWithProfile(data.genres as string[], taggingProfile);
-          if (!replaceExisting && story.genres.length > 0) {
-            const seen = new Set(story.genres.map((g) => g.toLowerCase()));
-            const merged = [...story.genres];
-            for (const g of cleanGenres) {
-              if (!seen.has(g.toLowerCase())) {
-                seen.add(g.toLowerCase());
-                merged.push(g);
-              }
-            }
-            finalGenres = merged.slice(0, Math.max(taggingProfile.maxGenres, 4));
-          } else {
-            finalGenres = cleanGenres;
-          }
-          if (finalGenres.length > 0) patch.genres = finalGenres;
-        }
-
-        if (wantIntensity && data.intensity) {
-          const resolvedInt = resolveCanonicalFromList(
-            String(data.intensity),
-            taggingProfile.canonicalIntensities,
-            taggingProfile.strictIntensity
-          );
-          if (resolvedInt && (replaceExisting || !story.intensity)) {
-            finalIntensity = resolvedInt;
-            patch.intensity = resolvedInt;
-          }
-        }
-
-        if (wantEnding && data.endingType) {
-          const resolvedEndLabel = resolveCanonicalFromList(
-            endingDisplayLabel(String(data.endingType)),
-            taggingProfile.canonicalEndings,
-            taggingProfile.strictEnding
-          );
-          if (resolvedEndLabel && (replaceExisting || !story.endingType)) {
-            finalEnding = endingValueToId(resolvedEndLabel);
-            patch.endingType = finalEnding;
-          }
-        }
-
-        if (Object.keys(patch).length > 1) {
-          await archivistDB.updateStoryMeta(story.id, patch);
-          localTagged++;
-          consecutiveErrors = 0;
-          setTaggedCount(localTagged);
-          setLastPreview({
-            title: story.title,
-            tags: finalTags,
-            genres: finalGenres,
-            intensity: finalIntensity,
-            endingType: finalEnding,
-            preview: patch.aiPreview || story.aiPreview || '',
-          });
-        }
-      } catch (err) {
-        if (!stopRef.current) {
-          localErrors++;
-          consecutiveErrors++;
-          setErrorCount(localErrors);
-          const msg = err instanceof Error ? err.message : 'Request failed.';
-          setLastError(
-            consecutiveErrors >= 15
-              ? `Auto-paused after ${consecutiveErrors} consecutive errors. Last error: ${msg}`
-              : msg
-          );
-          if (consecutiveErrors >= 15) {
-            autoPaused = true;
-            stopRef.current = true;
-            abortControllersRef.current.forEach((ctrl) => ctrl.abort());
-            abortControllersRef.current.clear();
-          }
-        }
-      } finally {
-        abortControllersRef.current.delete(ac);
-        localDone++;
-        setDoneCount(localDone);
-        if (localDone % 8 === 0) onRefreshStories().catch(() => undefined);
-      }
-    };
-
-    const worker = async () => {
-      while (!stopRef.current) {
-        const idx = cursor++;
-        if (idx >= queue.length) break;
-        await processOne(queue[idx]);
-      }
-    };
-
-    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
-    await onRefreshStories();
-    setRunning(false);
-    setFinished(true);
-    onNotify(
-      autoPaused
-        ? `Paused after 15 errors in a row — saved ${localTagged} updated stories.`
-        : stopRef.current
-        ? `Stopped after updating ${localTagged} stories (all saved).`
-        : `Finished! Updated ${localTagged} stories in one go.`,
-      localTagged > 0 ? 'success' : 'error'
-    );
+  const handleRetryFailedBulk = async () => {
+    if (!bulkJob || bulkJob.failedStories.length === 0) return;
+    const failedIds = new Set(bulkJob.failedStories.map((f) => f.storyId));
+    const subset = stories.filter((s) => failedIds.has(s.id));
+    if (subset.length === 0) {
+      onNotify('Failed stories are no longer in your library.', 'info');
+      return;
+    }
+    await launchBulkJob(subset);
   };
 
   const handleApplyUnify = async () => {
@@ -473,7 +272,11 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     }
   };
 
+  const totalTarget = bulkJob?.summary?.totalExpected ?? 0;
+  const doneCount = bulkJob?.summary?.doneCount ?? 0;
   const pct = totalTarget > 0 ? Math.min(100, Math.round((doneCount / totalTarget) * 100)) : 0;
+  const latestBulkChange = bulkJob?.recentChanges?.[0] ?? null;
+  const currentTitles = bulkJob?.summary?.currentTitles ?? [];
   const aliasEntries = Object.entries(taggingProfile.aliases || {}).sort((a, b) => a[0].localeCompare(b[0]));
 
   const addUnique = (list: string[], raw: string): string[] => {
@@ -521,14 +324,10 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     updateProfile({ [listField]: nextList, [defField]: nextDefs } as Partial<TaggingProfile>);
   };
 
-  const anyRunning = running || patchRunning;
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-[2px] p-0 sm:p-4 animate-fade-in"
-      onClick={() => {
-        if (!anyRunning) onClose();
-      }}
+      onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -542,15 +341,15 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-white">Auto-Tag &amp; Classification</h3>
               <p className="text-[11px] text-zinc-400">
-                Tags · Preview · Genres · Intensity · Ending — all in one go (temp {taggingProfile.temperature})
+                Runs on server in background · Safe to close or lock phone
               </p>
             </div>
           </div>
           <button
             type="button"
-            disabled={anyRunning}
             onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-white disabled:opacity-30"
+            className="p-2 text-zinc-400 hover:text-white"
+            title="Minimize (keeps running in background)"
           >
             <X className="w-5 h-5" />
           </button>
@@ -560,7 +359,6 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
         <div className="grid grid-cols-4 border-b border-[#222226]">
           <button
             type="button"
-            disabled={anyRunning}
             onClick={() => setTab('scan')}
             className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'scan'
@@ -570,10 +368,10 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>Bulk</span>
+            {bulkActive && <span className="w-1.5 h-1.5 rounded-full bg-[#f5b800] animate-pulse" />}
           </button>
           <button
             type="button"
-            disabled={anyRunning}
             onClick={() => setTab('patch')}
             className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'patch'
@@ -583,10 +381,12 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           >
             <Target className="w-3.5 h-3.5 shrink-0" />
             <span>Add/Rem</span>
+            {otherJobActive && tab !== 'patch' && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            )}
           </button>
           <button
             type="button"
-            disabled={anyRunning}
             onClick={() => setTab('rules')}
             className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'rules'
@@ -599,7 +399,6 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={anyRunning}
             onClick={() => setTab('unify')}
             className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'unify'
@@ -617,13 +416,12 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             stories={stories}
             aiSettings={aiSettings}
             taggingProfile={taggingProfile}
+            bgJobs={bgJobs}
             onChangeTaggingProfile={onChangeTaggingProfile}
             onRefreshStories={onRefreshStories}
             onOpenSettings={onOpenSettings}
             onCloseModal={onClose}
             onNotify={onNotify}
-            running={patchRunning}
-            onRunningChange={setPatchRunning}
             onRequestConfirm={(opts) => setPendingConfirm(opts)}
           />
         ) : (
@@ -669,7 +467,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                 </div>
               </div>
 
-              {!running && !finished && (
+              {!bulkActive && !bulkUploading && !showBulkJobPanel && (
                 <>
                   <div className="space-y-2">
                     <label className="text-xs font-bold uppercase tracking-wider text-[#f5b800]">
@@ -731,13 +529,14 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                         <option value={1}>Safe (1 at a time)</option>
                         <option value={2}>Balanced (2 at a time)</option>
                         <option value={3}>Fast (3 at a time)</option>
+                        <option value={4}>Turbo (4 at a time)</option>
                       </select>
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#26262a] space-y-2 text-xs text-zinc-200">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[#f5b800] mb-1">
-                      Generate All In One AI Call
+                      Generate All In One AI Call (Runs On Server)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <label className="flex items-center gap-2 cursor-pointer">
@@ -815,20 +614,32 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                 </>
               )}
 
-              {(running || finished) && (
+              {showBulkJobPanel && bulkJob && (
                 <div className="space-y-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-white flex items-center gap-1.5">
-                        {running ? (
+                        {bulkActive || bulkUploading ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 text-[#f5b800] animate-spin" />
-                            Scanning library...
+                            {bulkUploading
+                              ? `Uploading queue (${bgJobs.uploadingProgress?.sent}/${bgJobs.uploadingProgress?.total})...`
+                              : 'Running on Server (Background)'}
+                          </>
+                        ) : bulkPaused ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5 text-amber-300" />
+                            Paused — Progress Saved
+                          </>
+                        ) : bulkStatus === 'cancelled' ? (
+                          <>
+                            <AlertCircle className="w-3.5 h-3.5 text-zinc-400" />
+                            Stopped — Saved Progress Kept
                           </>
                         ) : (
                           <>
                             <Check className="w-4 h-4 text-emerald-400" />
-                            {stopRef.current ? 'Paused — Progress Saved' : 'Scan Complete'}
+                            Scan Complete
                           </>
                         )}
                       </span>
@@ -836,71 +647,118 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                         {doneCount} / {totalTarget} ({pct}%)
                       </span>
                     </div>
+
+                    {(bulkActive || bulkUploading) && (
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/30 text-[11px] text-emerald-200">
+                        <span className="flex items-center gap-1.5">
+                          <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                          {bulkUploading
+                            ? 'Keep open briefly while uploading stories...'
+                            : 'Safe to lock screen or switch apps — runs on server!'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={bgJobs.toggleWakeLock}
+                          className={`shrink-0 px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
+                            bgJobs.wakeLockActive
+                              ? 'bg-[#f5b800] text-black border-[#f5b800]'
+                              : 'bg-[#18181b] text-zinc-300 border-[#2c2c31]'
+                          }`}
+                        >
+                          <Sun className="w-3 h-3" />
+                          {bgJobs.wakeLockActive ? 'Awake ON' : 'Keep Awake'}
+                        </button>
+                      </div>
+                    )}
+
                     <div className="w-full h-2.5 rounded-full bg-[#1c1c20] overflow-hidden border border-[#2c2c31]">
                       <div
-                        className="h-full bg-[#f5b800] transition-all duration-200"
-                        style={{ width: `${pct}%` }}
+                        className={`h-full transition-all duration-200 ${
+                          bulkStatus === 'completed' ? 'bg-emerald-400' : bulkPaused ? 'bg-amber-400' : 'bg-[#f5b800]'
+                        }`}
+                        style={{
+                          width: `${
+                            bulkUploading && bgJobs.uploadingProgress && bgJobs.uploadingProgress.total > 0
+                              ? Math.round((bgJobs.uploadingProgress.sent / bgJobs.uploadingProgress.total) * 100)
+                              : pct
+                          }%`,
+                        }}
                       />
                     </div>
-                    {running && currentTitle && (
-                      <p className="text-[11px] text-zinc-400 truncate">Now reading: {currentTitle}</p>
+                    {bulkActive && currentTitles.length > 0 && (
+                      <p className="text-[11px] text-zinc-400 truncate">
+                        Now reading: {currentTitles.join(' · ')}
+                      </p>
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 text-center">
                     <div className="p-3 rounded-xl bg-[#18181b] border border-[#26262a]">
-                      <div className="text-lg font-extrabold text-emerald-400 tabular-nums">{taggedCount}</div>
+                      <div className="text-lg font-extrabold text-emerald-400 tabular-nums">{bulkJob.updatedCount}</div>
                       <div className="text-[11px] text-zinc-400">Updated</div>
                     </div>
                     <div className="p-3 rounded-xl bg-[#18181b] border border-[#26262a]">
-                      <div className="text-lg font-extrabold text-red-400 tabular-nums">{errorCount}</div>
+                      <div className="text-lg font-extrabold text-red-400 tabular-nums">{bulkJob.errorCount}</div>
                       <div className="text-[11px] text-zinc-400">Errors</div>
                     </div>
                   </div>
 
-                  {lastPreview && (
+                  {latestBulkChange && (
                     <div className="p-3.5 rounded-xl bg-[#18181b] border border-[#2e2e36] space-y-2">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-[#f5b800]">
                         Latest Classified
                       </div>
-                      <div className="text-xs font-bold text-white">{lastPreview.title}</div>
-                      {lastPreview.preview && (
-                        <p className="text-xs text-zinc-200 leading-relaxed">{lastPreview.preview}</p>
+                      <div className="text-xs font-bold text-white">{latestBulkChange.title}</div>
+                      {latestBulkChange.preview && (
+                        <p className="text-xs text-zinc-200 leading-relaxed">{latestBulkChange.preview}</p>
                       )}
-                      <div className="flex flex-wrap gap-1">
-                        {lastPreview.tags.map((t) => (
-                          <span
-                            key={t}
-                            className="px-2 py-0.5 rounded-full bg-[#221902] border border-[#f5b800]/35 text-[10px] font-medium text-[#facc15]"
-                          >
-                            {t}
-                          </span>
-                        ))}
-                      </div>
+                      {latestBulkChange.tags && latestBulkChange.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {latestBulkChange.tags.map((t) => (
+                            <span
+                              key={t}
+                              className="px-2 py-0.5 rounded-full bg-[#221902] border border-[#f5b800]/35 text-[10px] font-medium text-[#facc15]"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-zinc-300 pt-0.5">
-                        {lastPreview.endingType && (
+                        {latestBulkChange.endingType && (
                           <span className="text-sky-300 font-semibold">
-                            Ending: {endingDisplayLabel(lastPreview.endingType)}
+                            Ending: {endingDisplayLabel(latestBulkChange.endingType)}
                           </span>
                         )}
-                        {lastPreview.intensity && (
+                        {latestBulkChange.intensity && (
                           <span className="text-amber-300 font-semibold">
-                            Intensity: {lastPreview.intensity}
+                            Intensity: {latestBulkChange.intensity}
                           </span>
                         )}
-                        {lastPreview.genres.length > 0 && (
+                        {latestBulkChange.genres && latestBulkChange.genres.length > 0 && (
                           <span className="text-zinc-400">
-                            Genres: {lastPreview.genres.join(', ')}
+                            Genres: {latestBulkChange.genres.join(', ')}
                           </span>
                         )}
                       </div>
                     </div>
                   )}
 
-                  {lastError && (
+                  {(bulkJob.autoPausedReason || bulkJob.lastError) && (
                     <div className="p-3 rounded-xl bg-[#251212] border border-red-500/35 text-[11px] text-red-200">
-                      Last error: {lastError}
+                      {bulkJob.autoPausedReason || `Last error: ${bulkJob.lastError}`}
                     </div>
+                  )}
+
+                  {!bulkActive && !bulkUploading && bulkJob.failedStories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRetryFailedBulk}
+                      className="w-full h-9 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Retry Failed ({bulkJob.failedStories.length} stories)
+                    </button>
                   )}
                 </div>
               )}
@@ -1779,23 +1637,56 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
 
         <div className="px-5 py-4 border-t border-[#222226] bg-[#101012]">
           {tab === 'scan' ? (
-            running ? (
-              <button
-                type="button"
-                onClick={handleStop}
-                className="w-full h-11 rounded-xl bg-red-600/90 hover:bg-red-600 text-white font-bold text-sm flex items-center justify-center gap-2"
-              >
-                <Square className="w-4 h-4 fill-current" />
-                Stop &amp; Keep Progress
-              </button>
-            ) : finished ? (
+            bulkActive || bulkUploading ? (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={bulkUploading}
+                  onClick={bgJobs.pauseJob}
+                  className="flex-1 h-11 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-40"
+                >
+                  <Pause className="w-4 h-4 fill-current" />
+                  Pause
+                </button>
+                <button
+                  type="button"
+                  onClick={bgJobs.cancelJob}
+                  className="px-4 h-11 rounded-xl bg-red-600/85 hover:bg-red-600 text-white font-bold text-sm flex items-center justify-center gap-1.5"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  Stop
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 h-11 rounded-xl bg-[#1e1e24] border border-[#32323a] text-zinc-200 font-semibold text-xs"
+                >
+                  Run in BG
+                </button>
+              </div>
+            ) : bulkPaused && bulkJob ? (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={bgJobs.resumeJob}
+                  className="flex-1 h-11 rounded-xl bg-[#f5b800] hover:bg-[#facc15] text-black font-bold text-sm flex items-center justify-center gap-1.5"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  Resume Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={bgJobs.cancelJob}
+                  className="px-4 h-11 rounded-xl bg-red-600/85 text-white font-bold text-sm"
+                >
+                  Stop
+                </button>
+              </div>
+            ) : showBulkJobPanel && bulkJob ? (
               <div className="flex gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setFinished(false);
-                    stopRef.current = false;
-                  }}
+                  onClick={() => setDismissedBulkViewId(bulkJob.jobId)}
                   className="flex-1 h-11 rounded-xl bg-[#18181b] border border-[#2c2c31] text-white font-semibold text-sm"
                 >
                   Scan More
@@ -1811,13 +1702,13 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={targetStories.length === 0 || needsApiKey}
+                disabled={targetStories.length === 0 || needsApiKey || otherJobActive}
                 onClick={() => {
                   if (replaceExisting && targetStories.length > 0) {
                     setPendingConfirm({
                       title: 'Overwrite existing tags & info?',
-                      message: `You are about to scan ${targetStories.length} ${targetStories.length === 1 ? 'story' : 'stories'} with "Overwrite existing values" turned ON. Existing values in the checked fields will be replaced.`,
-                      confirmLabel: 'Start Scan',
+                      message: `You are about to scan ${targetStories.length} ${targetStories.length === 1 ? 'story' : 'stories'} in the background with "Overwrite existing values" turned ON. Existing values in the checked fields will be replaced.`,
+                      confirmLabel: 'Start Background Scan',
                       tone: 'warning',
                       onConfirm: handleStart,
                     });
@@ -1828,7 +1719,9 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                 className="w-full h-11 rounded-xl bg-[#f5b800] text-black font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40 hover:bg-[#facc15]"
               >
                 <Play className="w-4 h-4 fill-current" />
-                Start Scan ({targetStories.length} {targetStories.length === 1 ? 'story' : 'stories'})
+                {otherJobActive
+                  ? 'Add/Remove scan running...'
+                  : `Start Background Scan (${targetStories.length} ${targetStories.length === 1 ? 'story' : 'stories'})`}
               </button>
             )
           ) : tab === 'unify' ? (

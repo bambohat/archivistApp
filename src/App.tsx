@@ -59,6 +59,8 @@ import { AutoTagModal } from './components/AutoTagModal';
 import { QuickTagEditorModal } from './components/QuickTagEditorModal';
 import { SeriesManagerModal } from './components/SeriesManagerModal';
 import { Toast, type ToastMessage } from './components/Toast';
+import { BackgroundJobBanner } from './components/BackgroundJobBanner';
+import { useBackgroundJobs } from './hooks/useBackgroundJobs';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 
 const PAGE_SIZE = 24;
@@ -180,6 +182,13 @@ export default function App() {
     setBackups(backupList);
     setStats(st);
   }, []);
+
+  const bgJobs = useBackgroundJobs({
+    taggingProfile,
+    aiSettings,
+    onRefreshStories: refreshData,
+    onNotify: notify,
+  });
 
   // Register Service Worker & Initialize DB + Check Android Share Target query params
   useEffect(() => {
@@ -867,6 +876,7 @@ export default function App() {
         stories={allStories}
         aiSettings={aiSettings}
         taggingProfile={taggingProfile}
+        bgJobs={bgJobs}
         onChangeTaggingProfile={handleChangeTaggingProfile}
         onClose={() => setAutoTagOpen(false)}
         onOpenSettings={() => setActiveTab('settings')}
@@ -956,6 +966,18 @@ export default function App() {
             notify('Story deleted.', 'info');
           }}
           onNotify={notify}
+        />
+      )}
+
+      {!autoTagOpen && !readingStory && (
+        <BackgroundJobBanner
+          jobState={bgJobs.jobState}
+          uploadingProgress={bgJobs.uploadingProgress}
+          onOpen={() => {
+            setAutoTagTab(bgJobs.jobState?.kind === 'targeted' ? 'patch' : 'scan');
+            setAutoTagOpen(true);
+          }}
+          onDismiss={bgJobs.dismissBanner}
         />
       )}
 

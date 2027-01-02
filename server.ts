@@ -1900,6 +1900,440 @@ ${combinedSample}`;
   }
 });
 
+// ============================================================================
+// SERVER-SIDE BACKGROUND JOB RUNNER (Bulk Auto-Tag & Targeted Add/Rem)
+// Keeps scanning in Node.js even if the mobile screen locks or app closes.
+// ============================================================================
+type BgJobKind = 'autotag' | 'targeted';
+type BgJobStatus = 'uploading' | 'running' | 'paused' | 'completed' | 'cancelled' | 'error';
+
+interface BgJobQueueItem {
+  storyId: string;
+  title: string;
+  author: string;
+  payload: Record<string, unknown>;
+}
+
+interface BgJobResultItem {
+  seq: number;
+  storyId: string;
+  title: string;
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+  finishedAt: number;
+}
+
+interface BgJob {
+  id: string;
+  kind: BgJobKind;
+  label: string;
+  status: BgJobStatus;
+  aiConfig: {
+    provider: string;
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+  };
+  sharedConfig: Record<string, unknown>;
+  concurrency: number;
+  totalExpected: number;
+  enqueuedCount: number;
+  uploadComplete: boolean;
+  queue: BgJobQueueItem[];
+  activeControllers: Map<string, { title: string; ac: AbortController }>;
+  workersRunning: number;
+  results: BgJobResultItem[];
+  doneCount: number;
+  okCount: number;
+  errorCount: number;
+  consecutiveErrors: number;
+  lastError: string | null;
+  autoPausedReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  meta: Record<string, unknown>;
+}
+
+const bgJobs = new Map<string, BgJob>();
+
+function pruneOldBgJobs() {
+  const now = Date.now();
+  const finished: BgJob[] = [];
+  for (const job of bgJobs.values()) {
+    if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'error') {
+      finished.push(job);
+    }
+  }
+  finished.sort((a, b) => (b.finishedAt || b.updatedAt) - (a.finishedAt || a.updatedAt));
+  for (let i = 0; i < finished.length; i++) {
+    const j = finished[i];
+    if (i >= 10 || (i >= 4 && now - (j.finishedAt || j.updatedAt) > 6 * 3600 * 1000)) {
+      bgJobs.delete(j.id);
+    }
+  }
+}
+
+function summarizeBgJob(job: BgJob) {
+  return {
+    id: job.id,
+    kind: job.kind,
+    label: job.label,
+    status: job.status,
+    concurrency: job.concurrency,
+    totalExpected: Math.max(job.totalExpected, job.enqueuedCount),
+    enqueuedCount: job.enqueuedCount,
+    remainingCount: job.queue.length + job.activeControllers.size,
+    uploadComplete: job.uploadComplete,
+    doneCount: job.doneCount,
+    okCount: job.okCount,
+    errorCount: job.errorCount,
+    currentTitles: Array.from(job.activeControllers.values()).map((x) => x.title),
+    lastError: job.lastError,
+    autoPausedReason: job.autoPausedReason,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    finishedAt: job.finishedAt,
+    resultCount: job.results.length,
+    meta: job.meta,
+  };
+}
+
+function finalizeJobIfDone(job: BgJob) {
+  if (job.status === 'cancelled' || job.status === 'paused') return;
+  if (job.uploadComplete && job.queue.length === 0 && job.activeControllers.size === 0) {
+    job.status = 'completed';
+    job.finishedAt = Date.now();
+    job.updatedAt = job.finishedAt;
+    job.aiConfig.apiKey = '';
+    job.queue = [];
+    pruneOldBgJobs();
+  }
+}
+
+async function runBgJobItem(job: BgJob, item: BgJobQueueItem) {
+  const ac = new AbortController();
+  job.activeControllers.set(item.storyId, { title: item.title, ac });
+  job.updatedAt = Date.now();
+
+  const endpoint = job.kind === 'autotag' ? '/api/ai/autotag' : '/api/ai/targeted-tags';
+  const bodyObj = {
+    ...job.sharedConfig,
+    ...item.payload,
+    provider: job.aiConfig.provider,
+    baseUrl: job.aiConfig.baseUrl,
+    apiKey: job.aiConfig.apiKey,
+    model: job.aiConfig.model,
+    title: item.title,
+    author: item.author,
+  };
+  const bodyJson = JSON.stringify(bodyObj);
+
+  let ok = false;
+  let data: Record<string, unknown> | undefined;
+  let errMsg: string | undefined;
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (job.status !== 'running' && job.status !== 'uploading') {
+        // Paused or cancelled mid-flight: re-queue if paused so nothing is lost
+        if (job.status === 'paused') {
+          job.queue.unshift(item);
+        }
+        return;
+      }
+
+      try {
+        const resp = await fetch(`http://127.0.0.1:${PORT}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ac.signal,
+          body: bodyJson,
+        });
+        const rawText = await resp.text();
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+        } catch {
+          throw new Error(
+            resp.ok
+              ? 'Server returned an unexpected non-JSON response.'
+              : `HTTP ${resp.status}: ${rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || 'Request failed.'}`
+          );
+        }
+
+        if (!resp.ok) {
+          const msg = String(parsed.error || `AI request failed (HTTP ${resp.status}).`);
+          const transient = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+          if (transient && attempt === 0 && (job.status === 'running' || job.status === 'uploading')) {
+            await new Promise((r) => setTimeout(r, resp.status === 429 ? 2500 : 1200));
+            continue;
+          }
+          throw new Error(msg);
+        }
+
+        ok = true;
+        data = parsed;
+        break;
+      } catch (err) {
+        if (ac.signal.aborted) {
+          if ((job.status as BgJobStatus) === 'paused') {
+            job.queue.unshift(item);
+          }
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Request failed.';
+        if (attempt === 0 && /fetch|network|reset|timeout|ECONNRESET|ETIMEDOUT/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        errMsg = msg;
+        break;
+      }
+    }
+
+    if (job.status === 'cancelled') return;
+
+    const now = Date.now();
+    const seq = job.results.length;
+    job.results.push({
+      seq,
+      storyId: item.storyId,
+      title: item.title,
+      ok,
+      ...(ok && data ? { data } : {}),
+      ...(!ok && errMsg ? { error: errMsg } : {}),
+      finishedAt: now,
+    });
+    job.doneCount++;
+    job.updatedAt = now;
+
+    if (ok) {
+      job.okCount++;
+      job.consecutiveErrors = 0;
+    } else {
+      job.errorCount++;
+      job.consecutiveErrors++;
+      job.lastError = errMsg || 'Request failed.';
+      if (job.consecutiveErrors >= 15 && (job.status === 'running' || job.status === 'uploading')) {
+        job.status = 'paused';
+        job.autoPausedReason = `Auto-paused after ${job.consecutiveErrors} errors in a row. Last error: ${job.lastError}`;
+        for (const entry of job.activeControllers.values()) {
+          if (entry.ac !== ac) entry.ac.abort();
+        }
+      }
+    }
+  } finally {
+    job.activeControllers.delete(item.storyId);
+    // Drop heavy story content reference immediately after processing
+    item.payload = {};
+    finalizeJobIfDone(job);
+  }
+}
+
+function pumpBgJob(job: BgJob) {
+  if (job.status !== 'running' && job.status !== 'uploading') return;
+  const maxWorkers = Math.max(1, Math.min(4, job.concurrency || 2));
+  while (job.workersRunning < maxWorkers && job.queue.length > 0) {
+    job.workersRunning++;
+    (async () => {
+      try {
+        while ((job.status === 'running' || job.status === 'uploading') && job.queue.length > 0) {
+          const next = job.queue.shift();
+          if (!next) break;
+          await runBgJobItem(job, next);
+        }
+      } finally {
+        job.workersRunning = Math.max(0, job.workersRunning - 1);
+        finalizeJobIfDone(job);
+      }
+    })();
+  }
+}
+
+app.post('/api/jobs/create', (req, res) => {
+  const {
+    kind,
+    label = '',
+    aiConfig = {},
+    sharedConfig = {},
+    concurrency = 2,
+    totalExpected = 0,
+    meta = {},
+  } = req.body || {};
+
+  if (kind !== 'autotag' && kind !== 'targeted') {
+    return res.status(400).json({ error: 'Invalid job kind.' });
+  }
+
+  const provider = String(aiConfig.provider || 'openai-compatible');
+  const apiKey = String(aiConfig.apiKey || '');
+  if (provider !== 'ollama' && provider !== 'gemini' && !apiKey.trim()) {
+    return res.status(400).json({ error: 'Configure your AI API key in Settings first.' });
+  }
+
+  pruneOldBgJobs();
+  const id = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const now = Date.now();
+  const job: BgJob = {
+    id,
+    kind,
+    label: String(label || (kind === 'autotag' ? 'Bulk Auto-Tag' : 'Targeted Add/Remove')).slice(0, 100),
+    status: 'uploading',
+    aiConfig: {
+      provider,
+      baseUrl: String(aiConfig.baseUrl || ''),
+      apiKey,
+      model: String(aiConfig.model || ''),
+    },
+    sharedConfig: sharedConfig && typeof sharedConfig === 'object' ? (sharedConfig as Record<string, unknown>) : {},
+    concurrency: Math.max(1, Math.min(4, Number(concurrency) || 2)),
+    totalExpected: Math.max(0, Number(totalExpected) || 0),
+    enqueuedCount: 0,
+    uploadComplete: false,
+    queue: [],
+    activeControllers: new Map(),
+    workersRunning: 0,
+    results: [],
+    doneCount: 0,
+    okCount: 0,
+    errorCount: 0,
+    consecutiveErrors: 0,
+    lastError: null,
+    autoPausedReason: null,
+    createdAt: now,
+    updatedAt: now,
+    finishedAt: null,
+    meta: meta && typeof meta === 'object' ? (meta as Record<string, unknown>) : {},
+  };
+
+  bgJobs.set(id, job);
+  return res.json({ job: summarizeBgJob(job) });
+});
+
+app.post('/api/jobs/:id/enqueue', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  if (job.status === 'cancelled' || job.status === 'completed') {
+    return res.status(400).json({ error: 'Job is no longer accepting stories.' });
+  }
+
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  let added = 0;
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || !raw.storyId) continue;
+    job.queue.push({
+      storyId: String(raw.storyId),
+      title: String(raw.title || 'Untitled').slice(0, 240),
+      author: String(raw.author || '').slice(0, 160),
+      payload: raw.payload && typeof raw.payload === 'object' ? (raw.payload as Record<string, unknown>) : {},
+    });
+    job.enqueuedCount++;
+    added++;
+  }
+  job.updatedAt = Date.now();
+  if (job.status === 'uploading' && added > 0) {
+    pumpBgJob(job);
+  }
+  return res.json({ added, job: summarizeBgJob(job) });
+});
+
+app.post('/api/jobs/:id/finalize-upload', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  job.uploadComplete = true;
+  if (job.status === 'uploading') job.status = 'running';
+  job.totalExpected = job.enqueuedCount;
+  job.updatedAt = Date.now();
+  pumpBgJob(job);
+  finalizeJobIfDone(job);
+  return res.json({ job: summarizeBgJob(job) });
+});
+
+app.get('/api/jobs', (_req, res) => {
+  const list = Array.from(bgJobs.values())
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(summarizeBgJob);
+  return res.json({ jobs: list });
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  const since = Math.max(0, Number(req.query.since) || 0);
+  const newResults = since < job.results.length ? job.results.slice(since) : [];
+  return res.json({
+    job: summarizeBgJob(job),
+    nextCursor: job.results.length,
+    results: newResults,
+  });
+});
+
+app.post('/api/jobs/:id/pause', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  if (job.status === 'running' || job.status === 'uploading') {
+    job.status = 'paused';
+    job.updatedAt = Date.now();
+    for (const entry of job.activeControllers.values()) {
+      entry.ac.abort();
+    }
+  }
+  return res.json({ job: summarizeBgJob(job) });
+});
+
+app.post('/api/jobs/:id/resume', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  if (job.status === 'paused') {
+    // Allow user to refresh API key if needed
+    if (req.body?.aiConfig && typeof req.body.aiConfig === 'object') {
+      const next = req.body.aiConfig as Record<string, unknown>;
+      if (next.apiKey) job.aiConfig.apiKey = String(next.apiKey);
+      if (next.model) job.aiConfig.model = String(next.model);
+      if (next.baseUrl) job.aiConfig.baseUrl = String(next.baseUrl);
+      if (next.provider) job.aiConfig.provider = String(next.provider);
+    }
+    job.status = job.uploadComplete ? 'running' : 'uploading';
+    job.consecutiveErrors = 0;
+    job.autoPausedReason = null;
+    job.updatedAt = Date.now();
+    pumpBgJob(job);
+    finalizeJobIfDone(job);
+  }
+  return res.json({ job: summarizeBgJob(job) });
+});
+
+app.post('/api/jobs/:id/cancel', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Background job not found.' });
+  if (job.status !== 'completed' && job.status !== 'cancelled') {
+    job.status = 'cancelled';
+    job.finishedAt = Date.now();
+    job.updatedAt = job.finishedAt;
+    job.queue = [];
+    job.aiConfig.apiKey = '';
+    for (const entry of job.activeControllers.values()) {
+      entry.ac.abort();
+    }
+  }
+  return res.json({ job: summarizeBgJob(job) });
+});
+
+app.delete('/api/jobs/:id', (req, res) => {
+  const job = bgJobs.get(req.params.id);
+  if (!job) return res.json({ ok: true });
+  job.status = 'cancelled';
+  job.queue = [];
+  job.aiConfig.apiKey = '';
+  for (const entry of job.activeControllers.values()) {
+    entry.ac.abort();
+  }
+  bgJobs.delete(req.params.id);
+  return res.json({ ok: true });
+});
+
 // Explicit user-action batch AI Fingerprinter for deep sequel/chapter discovery across huge libraries
 app.post('/api/ai/series-fingerprint', async (req, res) => {
   const {

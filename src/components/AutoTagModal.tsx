@@ -52,27 +52,31 @@ interface LastResultPreview {
   preview: string;
 }
 
+const MAX_AUTOTAG_CHARS = 450000;
+
 function sampleStoryText(content: string): {
+  fullText?: string;
   opening: string;
   middle: string;
   later: string;
   ending: string;
 } {
   const clean = (content || '').trim();
-  if (clean.length <= 3200) {
+  if (clean.length <= MAX_AUTOTAG_CHARS) {
     return {
-      opening: clean,
+      fullText: clean,
+      opening: '',
       middle: '',
       later: '',
-      ending: clean.length > 1000 ? clean.slice(-1500) : clean,
+      ending: '',
     };
   }
-  const opening = clean.slice(0, 2400);
-  const midStart = Math.max(2400, Math.floor(clean.length * 0.42));
-  const middle = clean.slice(midStart, midStart + 1800);
-  const lateStart = Math.max(midStart + 1800, Math.floor(clean.length * 0.7));
-  const later = clean.length > lateStart + 250 ? clean.slice(lateStart, lateStart + 1500) : '';
-  const ending = clean.slice(-1800);
+  const opening = clean.slice(0, 140000);
+  const midStart = Math.max(140000, Math.floor(clean.length * 0.38));
+  const middle = clean.slice(midStart, midStart + 110000);
+  const lateStart = Math.max(midStart + 110000, Math.floor(clean.length * 0.66));
+  const later = clean.slice(lateStart, lateStart + 90000);
+  const ending = clean.slice(-110000);
   return { opening, middle, later, ending };
 }
 
@@ -233,6 +237,8 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     let localDone = 0;
     let localTagged = 0;
     let localErrors = 0;
+    let consecutiveErrors = 0;
+    let autoPaused = false;
 
     const processOne = async (story: Story) => {
       const ac = new AbortController();
@@ -247,33 +253,70 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
         const needIntensity = wantIntensity && (replaceExisting || !story.intensity);
         const needEnding = wantEnding && (replaceExisting || !story.endingType);
 
-        const resp = await fetch('/api/ai/autotag', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: ac.signal,
-          body: JSON.stringify({
-            provider: aiSettings.provider,
-            baseUrl: aiSettings.baseUrl,
-            apiKey: aiSettings.apiKey,
-            model: aiSettings.activeModel,
-            title: story.title,
-            author: story.author,
-            opening: samples.opening,
-            middle: samples.middle,
-            later: samples.later,
-            ending: samples.ending,
-            existingTags: replaceExisting ? [] : story.tags,
-            wantTags: needTags || wantTags,
-            wantPreview: needPreview || wantPreview,
-            wantGenres: needGenres || wantGenres,
-            wantIntensity: needIntensity || wantIntensity,
-            wantEnding: needEnding || wantEnding,
-            taggingProfile,
-          }),
+        const payload = JSON.stringify({
+          provider: aiSettings.provider,
+          baseUrl: aiSettings.baseUrl,
+          apiKey: aiSettings.apiKey,
+          model: aiSettings.activeModel,
+          title: story.title,
+          author: story.author,
+          fullText: samples.fullText || '',
+          opening: samples.opening,
+          middle: samples.middle,
+          later: samples.later,
+          ending: samples.ending,
+          existingTags: replaceExisting ? [] : story.tags,
+          wantTags: needTags || wantTags,
+          wantPreview: needPreview || wantPreview,
+          wantGenres: needGenres || wantGenres,
+          wantIntensity: needIntensity || wantIntensity,
+          wantEnding: needEnding || wantEnding,
+          taggingProfile,
         });
 
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || 'AI request failed.');
+        let data: Record<string, unknown> | null = null;
+        let lastReqErr: Error | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const resp = await fetch('/api/ai/autotag', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: ac.signal,
+              body: payload,
+            });
+            const rawText = await resp.text();
+            let parsedBody: Record<string, unknown> = {};
+            try {
+              parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+            } catch {
+              throw new Error(
+                resp.ok
+                  ? 'Server returned an unexpected non-JSON response.'
+                  : `HTTP ${resp.status}: ${rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || 'Request failed.'}`
+              );
+            }
+            if (!resp.ok) {
+              const errMsg = String(parsedBody.error || `AI request failed (HTTP ${resp.status}).`);
+              const transient = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+              if (transient && attempt === 0 && !stopRef.current) {
+                await new Promise((r) => setTimeout(r, resp.status === 429 ? 2500 : 1200));
+                continue;
+              }
+              throw new Error(errMsg);
+            }
+            data = parsedBody;
+            break;
+          } catch (reqErr) {
+            if (ac.signal.aborted || stopRef.current) throw reqErr;
+            lastReqErr = reqErr instanceof Error ? reqErr : new Error('AI request failed.');
+            if (attempt === 0 && /429|rate limit|timed out|502|503|504|network/i.test(lastReqErr.message)) {
+              await new Promise((r) => setTimeout(r, 1500));
+              continue;
+            }
+            throw lastReqErr;
+          }
+        }
+        if (!data) throw lastReqErr || new Error('AI request failed.');
 
         const patch: Partial<Story> = { aiTaggedAt: Date.now() };
         let finalTags = story.tags;
@@ -350,6 +393,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
         if (Object.keys(patch).length > 1) {
           await archivistDB.updateStoryMeta(story.id, patch);
           localTagged++;
+          consecutiveErrors = 0;
           setTaggedCount(localTagged);
           setLastPreview({
             title: story.title,
@@ -363,8 +407,20 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
       } catch (err) {
         if (!stopRef.current) {
           localErrors++;
+          consecutiveErrors++;
           setErrorCount(localErrors);
-          setLastError(err instanceof Error ? err.message : 'Request failed.');
+          const msg = err instanceof Error ? err.message : 'Request failed.';
+          setLastError(
+            consecutiveErrors >= 15
+              ? `Auto-paused after ${consecutiveErrors} consecutive errors. Last error: ${msg}`
+              : msg
+          );
+          if (consecutiveErrors >= 15) {
+            autoPaused = true;
+            stopRef.current = true;
+            abortControllersRef.current.forEach((ctrl) => ctrl.abort());
+            abortControllersRef.current.clear();
+          }
         }
       } finally {
         abortControllersRef.current.delete(ac);
@@ -387,10 +443,12 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     setRunning(false);
     setFinished(true);
     onNotify(
-      stopRef.current
+      autoPaused
+        ? `Paused after 15 errors in a row — saved ${localTagged} updated stories.`
+        : stopRef.current
         ? `Stopped after updating ${localTagged} stories (all saved).`
         : `Finished! Updated ${localTagged} stories in one go.`,
-      localTagged > 0 ? 'success' : 'info'
+      localTagged > 0 ? 'success' : 'error'
     );
   };
 

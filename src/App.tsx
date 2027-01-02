@@ -485,8 +485,8 @@ export default function App() {
 
       let finalData: Record<string, unknown>;
 
-      if (totalChars <= 24000 || sourceChapters.length <= 2) {
-        // Short story: single direct request
+      if (totalChars <= 400000) {
+        // Up to ~100k tokens: single direct full-story request
         setIntelProgress({
           stage: `Analyzing ${sourceChapters.length > 1 ? `${sourceChapters.length} chapters` : 'story'}...`,
           current: 1,
@@ -500,10 +500,10 @@ export default function App() {
             chapters: sourceChapters,
             totalChapters: sourceChapters.length,
           },
-          95000
+          240000
         );
       } else {
-        // Long story (e.g., 24 chapters): group ALL chapters into compact batches so every request finishes fast
+        // Ultra-long book (>100k tokens): group chapters into large ~280k-char batches
         const batches: Array<{ label: string; chapters: Array<{ title: string; content: string }> }> = [];
         let bucket: Array<{ title: string; content: string }> = [];
         let bucketChars = 0;
@@ -511,8 +511,8 @@ export default function App() {
 
         for (let i = 0; i < sourceChapters.length; i++) {
           const ch = sourceChapters[i];
-          const chLen = Math.min(ch.content.length, 12000);
-          if (bucket.length > 0 && (bucketChars + chLen > 18000 || bucket.length >= 4)) {
+          const chLen = Math.min(ch.content.length, 200000);
+          if (bucket.length > 0 && (bucketChars + chLen > 280000 || bucket.length >= 20)) {
             const label =
               startIdx === i - 1 ? `Chapter ${startIdx + 1}` : `Chapters ${startIdx + 1}-${i}`;
             batches.push({ label, chapters: bucket });
@@ -561,7 +561,7 @@ export default function App() {
                     batchLabel: batch.label,
                     chapters: batch.chapters,
                   },
-                  70000
+                  180000
                 );
                 break;
               } catch (err) {
@@ -611,7 +611,7 @@ export default function App() {
             digests,
             totalChapters: sourceChapters.length,
           },
-          95000
+          240000
         );
       }
 

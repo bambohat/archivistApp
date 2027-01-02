@@ -33,27 +33,31 @@ interface QuickTagEditorModalProps {
   onNotify: (text: string, kind: 'success' | 'error' | 'info') => void;
 }
 
+const MAX_AUTOTAG_CHARS = 450000;
+
 function sampleStoryText(content: string): {
+  fullText?: string;
   opening: string;
   middle: string;
   later: string;
   ending: string;
 } {
   const clean = (content || '').trim();
-  if (clean.length <= 3200) {
+  if (clean.length <= MAX_AUTOTAG_CHARS) {
     return {
-      opening: clean,
+      fullText: clean,
+      opening: '',
       middle: '',
       later: '',
-      ending: clean.length > 1000 ? clean.slice(-1500) : clean,
+      ending: '',
     };
   }
-  const opening = clean.slice(0, 2400);
-  const midStart = Math.max(2400, Math.floor(clean.length * 0.42));
-  const middle = clean.slice(midStart, midStart + 1800);
-  const lateStart = Math.max(midStart + 1800, Math.floor(clean.length * 0.7));
-  const later = clean.length > lateStart + 250 ? clean.slice(lateStart, lateStart + 1500) : '';
-  const ending = clean.slice(-1800);
+  const opening = clean.slice(0, 140000);
+  const midStart = Math.max(140000, Math.floor(clean.length * 0.38));
+  const middle = clean.slice(midStart, midStart + 110000);
+  const lateStart = Math.max(midStart + 110000, Math.floor(clean.length * 0.66));
+  const later = clean.slice(lateStart, lateStart + 90000);
+  const ending = clean.slice(-110000);
   return { opening, middle, later, ending };
 }
 
@@ -196,6 +200,7 @@ export const QuickTagEditorModal: React.FC<QuickTagEditorModalProps> = ({
           model: aiSettings.activeModel,
           title: story.title,
           author: story.author,
+          fullText: samples.fullText || '',
           opening: samples.opening,
           middle: samples.middle,
           later: samples.later,

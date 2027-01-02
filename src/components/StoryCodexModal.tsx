@@ -505,7 +505,7 @@ export const StoryCodexModal: React.FC<StoryCodexModalProps> = ({
         : [{ index: 0, title: story.title, content: story.content }];
 
     const totalChars = sourceChapters.reduce((sum, ch) => sum + ch.content.length, 0);
-    if (totalChars <= 26000 || sourceChapters.length <= 2) {
+    if (totalChars <= 400000) {
       setGenProgress({
         stage: `Reading entire story (${sourceChapters.length} ${sourceChapters.length === 1 ? 'part' : 'chapters'}) for ${stageSuffix}...`,
         current: 1,
@@ -520,8 +520,8 @@ export const StoryCodexModal: React.FC<StoryCodexModalProps> = ({
     let startIdx = 0;
     for (let i = 0; i < sourceChapters.length; i++) {
       const ch = sourceChapters[i];
-      const chLen = Math.min(ch.content.length, 12000);
-      if (bucket.length > 0 && (bucketChars + chLen > 18000 || bucket.length >= 4)) {
+      const chLen = Math.min(ch.content.length, 200000);
+      if (bucket.length > 0 && (bucketChars + chLen > 280000 || bucket.length >= 20)) {
         batches.push({
           label: startIdx === i - 1 ? `Chapter ${startIdx + 1}` : `Chapters ${startIdx + 1}-${i}`,
           startIdx,
@@ -562,7 +562,7 @@ export const StoryCodexModal: React.FC<StoryCodexModalProps> = ({
         const step = new AbortController();
         const onAbort = () => step.abort();
         ac.signal.addEventListener('abort', onAbort, { once: true });
-        const timer = window.setTimeout(() => step.abort(), 70000);
+        const timer = window.setTimeout(() => step.abort(), 180000);
         try {
           const resp = await fetch('/api/ai/codex-batch', {
             method: 'POST',

@@ -14,7 +14,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '50mb' }));
 
 // SSRF safety guard for URL import and user-supplied AI endpoints
 function isPrivateOrDisallowedUrl(rawUrl: string, allowLocalOllama = false): boolean {
@@ -456,7 +456,9 @@ function extractOpenAIContent(json: unknown): string {
     return record.output_text;
   }
   const reasoning = choice?.message?.reasoning_content || choice?.message?.reasoning || '';
-  if (typeof reasoning === 'string' && reasoning.trim()) {
+  // Only fall back to reasoning content if it actually contains a JSON object;
+  // otherwise returning plain thoughts hides token exhaustion as "invalid JSON".
+  if (typeof reasoning === 'string' && reasoning.includes('{') && reasoning.includes('}')) {
     return reasoning;
   }
   return '';
@@ -536,8 +538,8 @@ async function callConfiguredProvider(params: {
     model,
     systemPrompt,
     userPrompt,
-    maxTokens = 2500,
-    timeoutMs = 75000,
+    maxTokens = 4096,
+    timeoutMs = 180000,
     externalSignal,
     jsonMode = false,
     temperature = 0.3,
@@ -634,22 +636,44 @@ async function callConfiguredProvider(params: {
 
   const { signal, cleanup, didTimeout } = combineSignals(externalSignal, timeoutMs);
   try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      signal,
-      headers,
-      body: JSON.stringify({
+    const buildBody = (includeResponseFormat: boolean) =>
+      JSON.stringify({
         model: (model || 'gpt-4o-mini').trim(),
         temperature,
         max_tokens: maxTokens,
         stream: false,
+        ...(includeResponseFormat ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ],
-      }),
+      });
+
+    let resp = await fetch(endpoint, {
+      method: 'POST',
+      signal,
+      headers,
+      body: buildBody(jsonMode && !isOllama),
     });
-    const rawText = await resp.text();
+    let rawText = await resp.text();
+
+    // Some OpenAI-compatible models/providers reject response_format with HTTP 400; retry cleanly without it
+    if (
+      !resp.ok &&
+      jsonMode &&
+      !isOllama &&
+      resp.status === 400 &&
+      /response_format|json_object|unsupported|not supported|invalid.*format/i.test(rawText)
+    ) {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        signal,
+        headers,
+        body: buildBody(false),
+      });
+      rawText = await resp.text();
+    }
+
     if (!resp.ok) {
       throw new Error(friendlyUpstreamError(resp.status, rawText, isOllama ? 'Ollama' : 'AI Provider'));
     }
@@ -686,34 +710,113 @@ async function callConfiguredProvider(params: {
   }
 }
 
+function repairLooseJson(input: string): string {
+  // Replace raw unescaped control chars/newlines inside JSON strings & trailing commas
+  let out = input
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
+
+  // Escape literal newlines/tabs inside quoted strings
+  let inStr = false;
+  let escaped = false;
+  let rebuilt = '';
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    if (escaped) {
+      rebuilt += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      rebuilt += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = !inStr;
+      rebuilt += ch;
+      continue;
+    }
+    if (inStr && (ch === '\n' || ch === '\r')) {
+      rebuilt += ' ';
+      continue;
+    }
+    if (inStr && ch === '\t') {
+      rebuilt += ' ';
+      continue;
+    }
+    rebuilt += ch;
+  }
+  return rebuilt;
+}
+
+function tryParseObject(text: string): Record<string, unknown> | null {
+  const attempts = [text, repairLooseJson(text)];
+  for (const cand of attempts) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // try next
+    }
+  }
+  return null;
+}
+
 function extractJSON(raw: string): Record<string, unknown> {
   const withoutThinking = stripThinkingBlocks(raw);
   const trimmed = withoutThinking.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate) as Record<string, unknown>;
-  } catch {
+  const candidates = [fenced ? fenced[1].trim() : '', trimmed, raw.trim()].filter(Boolean);
+
+  for (const candidate of candidates) {
+    const direct = tryParseObject(candidate);
+    if (direct) return direct;
+
+    // Try extracting the outermost {...} object
     const start = candidate.indexOf('{');
     const end = candidate.lastIndexOf('}');
     if (start !== -1 && end > start) {
-      try {
-        return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
-      } catch {
-        // Fallback: try raw string in case thinking strip accidentally trimmed JSON
+      const sliced = tryParseObject(candidate.slice(start, end + 1));
+      if (sliced) return sliced;
+    }
+
+    // Try scanning from the last '{' backwards in case model wrote prose containing braces before JSON
+    if (end !== -1) {
+      let searchFrom = end;
+      let tries = 0;
+      while (tries < 6) {
+        const prevOpen = candidate.lastIndexOf('{', searchFrom - 1);
+        if (prevOpen === -1) break;
+        const attempt = tryParseObject(candidate.slice(prevOpen, end + 1));
+        if (attempt) return attempt;
+        searchFrom = prevOpen;
+        tries++;
       }
     }
-    const rawStart = raw.indexOf('{');
-    const rawEnd = raw.lastIndexOf('}');
-    if (rawStart !== -1 && rawEnd > rawStart) {
-      try {
-        return JSON.parse(raw.slice(rawStart, rawEnd + 1)) as Record<string, unknown>;
-      } catch {
-        // fall through
+
+    // Last resort: auto-close a slightly truncated JSON object (missing closing quote/bracket/brace)
+    if (start !== -1 && (end === -1 || end < start)) {
+      const tail = repairLooseJson(candidate.slice(start)).replace(/,\s*$/, '');
+      const closes = ['"}', '"]}', '}', ']}'];
+      for (const suffix of closes) {
+        const closed = tryParseObject(tail + suffix);
+        if (closed) return closed;
       }
     }
-    throw new Error('AI response did not contain valid JSON. Try regenerating or switching models.');
   }
+
+  const snippet = (withoutThinking || raw)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  throw new Error(
+    snippet
+      ? `AI did not return valid JSON (got: "${snippet}${snippet.length >= 140 ? '…' : ''}").`
+      : 'AI response was empty (no JSON returned). Try a non-reasoning model or increase output limit.'
+  );
 }
 
 function normalizeStoryIntelResult(raw: Record<string, unknown>) {
@@ -854,10 +957,10 @@ app.post('/api/ai/story-intel-batch', async (req, res) => {
     const batchText = chapters
       .map(
         (ch: { title?: string; content?: string }, idx: number) =>
-          `--- ${ch.title || `Chapter ${idx + 1}`} ---\n${String(ch.content || '').slice(0, 12000)}`
+          `--- ${ch.title || `Chapter ${idx + 1}`} ---\n${String(ch.content || '').slice(0, 200000)}`
       )
       .join('\n\n')
-      .slice(0, 26000);
+      .slice(0, 400000);
 
     const raw = await callConfiguredProvider({
       provider,
@@ -865,14 +968,14 @@ app.post('/api/ai/story-intel-batch', async (req, res) => {
       apiKey,
       model,
       systemPrompt:
-        'You are a literary archivist creating compact reading notes. Summarize the key events, characters introduced or developed, tone/mood shifts, and unresolved threads in concise bullet points (under 220 words total). No preamble.',
+        'You are a literary archivist creating detailed reading notes. Summarize the key events, characters introduced or developed, tone/mood shifts, and unresolved threads in clear bullet points. No preamble.',
       userPrompt: `Story: ${title}\nSection: ${batchLabel}\n\n${batchText}`,
-      maxTokens: 1200,
-      timeoutMs: 65000,
+      maxTokens: 6000,
+      timeoutMs: 180000,
       externalSignal: ac.signal,
     });
 
-    const digest = stripThinkingBlocks(raw).slice(0, 2200);
+    const digest = stripThinkingBlocks(raw).slice(0, 12000);
     return res.json({ digest, batchLabel });
   } catch (err) {
     if (res.headersSent) return;
@@ -935,14 +1038,14 @@ Return ONLY strict valid JSON with this exact schema (no markdown fences, no com
     if (hasDigests) {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chaptersProcessed}\n\nSequential Section Digests:\n${digests
         .map((d: { label?: string; digest?: string }, i: number) => `### ${d.label || `Part ${i + 1}`}\n${String(d.digest || '')}`)
-        .join('\n\n')}`.slice(0, 34000);
+        .join('\n\n')}`.slice(0, 450000);
     } else {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chaptersProcessed}\n\n${chapters
         .map(
           (ch: { title?: string; content?: string }, i: number) =>
-            `--- ${ch.title || `Chapter ${i + 1}`} ---\n${String(ch.content || '').slice(0, 12000)}`
+            `--- ${ch.title || `Chapter ${i + 1}`} ---\n${String(ch.content || '').slice(0, 200000)}`
         )
-        .join('\n\n')}`.slice(0, 30000);
+        .join('\n\n')}`.slice(0, 450000);
     }
 
     const rawResult = await callConfiguredProvider({
@@ -952,8 +1055,8 @@ Return ONLY strict valid JSON with this exact schema (no markdown fences, no com
       model,
       systemPrompt,
       userPrompt: `Analyze the following text and respond in the same language as the story where natural (keep JSON keys in English):\n\n${sourceMaterial}`,
-      maxTokens: 3500,
-      timeoutMs: 90000,
+      maxTokens: 12000,
+      timeoutMs: 210000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -1006,8 +1109,8 @@ Convert the user's description into:
 Match the language of the query (English/Arabic/Chinese). Return ONLY valid JSON:
 {"intent":"...","expandedQueries":["..."],"keywords":["..."]}`,
       userPrompt: `User search description: "${trimmedQuery}"`,
-      maxTokens: 900,
-      timeoutMs: 40000,
+      maxTokens: 3000,
+      timeoutMs: 90000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -1052,7 +1155,7 @@ app.post('/api/ai/rerank', async (req, res) => {
 
   const ac = attachRequestAbort(req, res);
   try {
-    const safeCandidates = candidates.slice(0, 12).map(
+    const safeCandidates = candidates.slice(0, 20).map(
       (
         c: {
           storyId?: string;
@@ -1067,25 +1170,25 @@ app.post('/api/ai/rerank', async (req, res) => {
       ) => {
         const passageList =
           Array.isArray(c.passages) && c.passages.length > 0
-            ? c.passages.slice(0, 4).map((p) => ({
+            ? c.passages.slice(0, 6).map((p) => ({
                 chapterIndex: Number(p.chapterIndex) || 0,
-                chapterTitle: String(p.chapterTitle || 'Section').slice(0, 80),
-                text: String(p.text || '').slice(0, 520),
+                chapterTitle: String(p.chapterTitle || 'Section').slice(0, 120),
+                text: String(p.text || '').slice(0, 1600),
               }))
             : [
                 {
                   chapterIndex: 0,
-                  chapterTitle: String(c.chapterTitle || 'Section').slice(0, 80),
-                  text: String(c.snippet || '').slice(0, 800),
+                  chapterTitle: String(c.chapterTitle || 'Section').slice(0, 120),
+                  text: String(c.snippet || '').slice(0, 2000),
                 },
               ];
 
         return {
           idx: i + 1,
           storyId: String(c.storyId || ''),
-          title: String(c.title || 'Untitled').slice(0, 120),
-          tags: Array.isArray(c.tags) ? c.tags.slice(0, 8).map(String) : [],
-          storyIntel: String(c.storyIntel || '').slice(0, 900),
+          title: String(c.title || 'Untitled').slice(0, 160),
+          tags: Array.isArray(c.tags) ? c.tags.slice(0, 12).map(String) : [],
+          storyIntel: String(c.storyIntel || '').slice(0, 3000),
           passages: passageList,
         };
       }
@@ -1122,8 +1225,8 @@ CRITICAL RULES:
 Return ONLY strict valid JSON:
 {"rankings":[{"storyId":"...","score":0,"match":false,"bestPassageIndex":1,"reason":"clear 1-sentence explanation of why this story fits or does not fit"}]}`,
       userPrompt: `User is looking for:\n"${trimmedQuery}"${intent ? `\nInterpreted intent: ${intent}` : ''}\n\nCandidate Stories:\n${formatted}`,
-      maxTokens: 2000,
-      timeoutMs: 70000,
+      maxTokens: 4096,
+      timeoutMs: 120000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -1194,6 +1297,7 @@ app.post('/api/ai/autotag', async (req, res) => {
     model = '',
     title = '',
     author = '',
+    fullText = '',
     opening = '',
     middle = '',
     later = '',
@@ -1208,10 +1312,16 @@ app.post('/api/ai/autotag', async (req, res) => {
   } = req.body || {};
 
   const sampleParts: string[] = [];
-  if (opening) sampleParts.push(`[OPENING]\n${String(opening).slice(0, 2400)}`);
-  if (middle) sampleParts.push(`[MIDDLE]\n${String(middle).slice(0, 1800)}`);
-  if (later) sampleParts.push(`[LATER SCENE]\n${String(later).slice(0, 1500)}`);
-  if (ending && wantEnding) sampleParts.push(`[ENDING — USE ONLY TO DETERMINE endingType, NEVER SPOIL THIS IN preview]\n${String(ending).slice(0, 1800)}`);
+  if (typeof fullText === 'string' && fullText.trim()) {
+    sampleParts.push(
+      `[FULL STORY${wantEnding ? ' — use the ending ONLY to determine endingType, NEVER spoil the ending in preview' : ''}]\n${fullText.trim().slice(0, 450000)}`
+    );
+  } else {
+    if (opening) sampleParts.push(`[OPENING]\n${String(opening).slice(0, 150000)}`);
+    if (middle) sampleParts.push(`[MIDDLE]\n${String(middle).slice(0, 120000)}`);
+    if (later) sampleParts.push(`[LATER SCENE]\n${String(later).slice(0, 100000)}`);
+    if (ending && wantEnding) sampleParts.push(`[ENDING — USE ONLY TO DETERMINE endingType, NEVER SPOIL THIS IN preview]\n${String(ending).slice(0, 120000)}`);
+  }
   const combinedSample = sampleParts.join('\n\n').trim();
 
   if (!combinedSample) {
@@ -1241,8 +1351,8 @@ app.post('/api/ai/autotag', async (req, res) => {
   const canonicalIntensities = cleanList(prof.canonicalIntensities, 20);
   const canonicalEndings = cleanList(prof.canonicalEndings, 25);
 
-  const customPrompt = String(prof.customPrompt || '').trim().slice(0, 1800);
-  const previewStylePrompt = String(prof.previewStylePrompt || '').trim().slice(0, 600);
+  const customPrompt = String(prof.customPrompt || '').trim().slice(0, 8000);
+  const previewStylePrompt = String(prof.previewStylePrompt || '').trim().slice(0, 2000);
   const rawAliases =
     prof.aliases && typeof prof.aliases === 'object' && !Array.isArray(prof.aliases)
       ? (prof.aliases as Record<string, unknown>)
@@ -1331,15 +1441,7 @@ app.post('/api/ai/autotag', async (req, res) => {
         : `Pick ONE concise value for "endingType", preferring: ${canonicalEndings.join(', ')}`
       : `Pick ONE value for "endingType": Permanent, Free, HEA, Bad End, Death, or Open.`;
 
-  const ac = attachRequestAbort(req, res);
-  try {
-    const raw = await callConfiguredProvider({
-      provider,
-      baseUrl,
-      apiKey,
-      model,
-      temperature,
-      systemPrompt: `You are a deterministic, precise archivist cataloging a private adult fiction and erotica library.
+  const systemPrompt = `You are a deterministic, precise archivist cataloging a private adult fiction and erotica library.
 Be completely consistent across every story — NO random or filler tags, NO passing one-line mentions.
 Always follow the USER'S EXACT DEFINITIONS below for what each label means in this archive.
 
@@ -1366,25 +1468,53 @@ RULES FOR "endingType" (if wantEnding is true, read the [ENDING] excerpt careful
 - ${endingRule}${endingDefsBlock ? `\n- EXACT ENDING MEANINGS (follow strictly — do NOT guess randomly or default to "Open" unless it truly matches):\n${endingDefsBlock}` : ''}
 
 ${customPrompt ? `USER MASTER INSTRUCTIONS (HIGHEST PRIORITY):\n${customPrompt}\n` : ''}
-Return ONLY strict valid JSON:
-{"tags":["..."],"preview":"...","genres":["..."],"intensity":"...","endingType":"..."}`,
-      userPrompt: `Title: ${String(title || 'Untitled').slice(0, 160)}
-Author: ${String(author || 'Unknown').slice(0, 100)}
-Existing tags: ${Array.isArray(existingTags) ? existingTags.slice(0, 15).join(', ') : 'None'}
+Return ONLY strict valid JSON (no commentary, no markdown fences, no trailing commas):
+{"tags":["..."],"preview":"...","genres":["..."],"intensity":"...","endingType":"..."}`;
+
+  const userPrompt = `Title: ${String(title || 'Untitled').slice(0, 240)}
+Author: ${String(author || 'Unknown').slice(0, 160)}
+Existing tags: ${Array.isArray(existingTags) ? existingTags.slice(0, 40).join(', ') : 'None'}
 wantTags: ${Boolean(wantTags)}
 wantPreview: ${Boolean(wantPreview)}
 wantGenres: ${Boolean(wantGenres)}
 wantIntensity: ${Boolean(wantIntensity)}
 wantEnding: ${Boolean(wantEnding)}
 
-${combinedSample}`,
-      maxTokens: 650,
-      timeoutMs: 45000,
-      externalSignal: ac.signal,
-      jsonMode: true,
-    });
+${combinedSample}`;
 
-    const parsed = extractJSON(raw);
+  const ac = attachRequestAbort(req, res);
+  try {
+    let parsed: Record<string, unknown> | null = null;
+    let lastParseErr: Error | null = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const raw = await callConfiguredProvider({
+        provider,
+        baseUrl,
+        apiKey,
+        model,
+        temperature: attempt === 0 ? temperature : 0,
+        systemPrompt:
+          attempt === 0
+            ? systemPrompt
+            : `${systemPrompt}\n\nIMPORTANT: Your previous reply was not valid JSON. Output ONLY a single raw JSON object starting with { and ending with }.`,
+        userPrompt,
+        maxTokens: attempt === 0 ? 4096 : 6144,
+        timeoutMs: 180000,
+        externalSignal: ac.signal,
+        jsonMode: true,
+      });
+
+      try {
+        parsed = extractJSON(raw);
+        break;
+      } catch (parseErr) {
+        lastParseErr = parseErr instanceof Error ? parseErr : new Error('Invalid JSON');
+        if (ac.signal.aborted || attempt === 1) throw lastParseErr;
+      }
+    }
+
+    if (!parsed) throw lastParseErr || new Error('AI response did not contain valid JSON.');
 
     // Helper for strict/flexible single-value canonical resolution
     const resolveFromList = (val: unknown, list: string[], strict: boolean): string | null => {
@@ -1505,9 +1635,9 @@ app.post('/api/ai/series-fingerprint', async (req, res) => {
     id: String(s.id || ''),
     title: String(s.title || 'Untitled').slice(0, 130),
     author: String(s.author || '').slice(0, 70),
-    preview: String(s.preview || '').slice(0, 180),
-    opening: String(s.opening || '').slice(0, 950),
-    ending: String(s.ending || '').slice(0, 850),
+    preview: String(s.preview || '').slice(0, 600),
+    opening: String(s.opening || '').slice(0, 6000),
+    ending: String(s.ending || '').slice(0, 6000),
   })).filter((s) => s.id);
 
   if (batch.length === 0) {
@@ -1542,8 +1672,8 @@ For EACH story in the batch, return:
 Return ONLY strict valid JSON:
 {"fingerprints":[{"id":"...","characters":["..."],"setting":"...","plotHook":"...","endsOpen":false,"startsAsContinuation":false,"linkClues":["..."]}]}`,
       userPrompt: `Extract fingerprints for all ${batch.length} stories:\n\n${formatted}`,
-      maxTokens: 2200,
-      timeoutMs: 75000,
+      maxTokens: 4096,
+      timeoutMs: 150000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -1605,8 +1735,8 @@ app.post('/api/ai/discover-series', async (req, res) => {
       linkClues: Array.isArray(s.linkClues) ? s.linkClues.slice(0, 4).map(String) : [],
       endsOpen: Boolean(s.endsOpen),
       startsAsContinuation: Boolean(s.startsAsContinuation),
-      opening: String(s.opening || '').slice(0, 480),
-      ending: String(s.ending || '').slice(0, 480),
+      opening: String(s.opening || '').slice(0, 3000),
+      ending: String(s.ending || '').slice(0, 3000),
     }))
     .filter((s) => s.id);
 
@@ -1652,8 +1782,8 @@ CRITICAL ACCURACY RULES:
 Return ONLY strict valid JSON:
 {"groups":[{"seriesTitle":"...","confidence":92,"reason":"...","members":[{"storyId":"...","order":1,"label":"Part 1"}]}]}`,
       userPrompt: `Analyze these ${dossiers.length} stories together and group ONLY genuine multi-part / sequel / chapter chains:\n\n${formatted}`,
-      maxTokens: 2000,
-      timeoutMs: 80000,
+      maxTokens: 4096,
+      timeoutMs: 150000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -1725,16 +1855,16 @@ Return ONLY valid JSON:
       userPrompt: `STORY A:
 Title: ${String(storyA.title || '').slice(0, 140)}
 Author: ${String(storyA.author || 'Unknown').slice(0, 80)}
-Opening: ${String(storyA.opening || '').slice(0, 700)}
-Ending: ${String(storyA.ending || '').slice(0, 900)}
+Opening: ${String(storyA.opening || '').slice(0, 6000)}
+Ending: ${String(storyA.ending || '').slice(0, 6000)}
 
 STORY B:
-Title: ${String(storyB.title || '').slice(0, 140)}
-Author: ${String(storyB.author || 'Unknown').slice(0, 80)}
-Opening: ${String(storyB.opening || '').slice(0, 900)}
-Ending: ${String(storyB.ending || '').slice(0, 700)}`,
-      maxTokens: 350,
-      timeoutMs: 30000,
+Title: ${String(storyB.title || '').slice(0, 200)}
+Author: ${String(storyB.author || 'Unknown').slice(0, 120)}
+Opening: ${String(storyB.opening || '').slice(0, 6000)}
+Ending: ${String(storyB.ending || '').slice(0, 6000)}`,
+      maxTokens: 1500,
+      timeoutMs: 90000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -2199,10 +2329,10 @@ app.post('/api/ai/codex-batch', async (req, res) => {
     const batchText = chapters
       .map(
         (ch: { index?: number; title?: string; content?: string }, idx: number) =>
-          `=== [ChapterIndex=${Number(ch.index ?? startChapterIndex + idx)}] ${ch.title || `Chapter ${startChapterIndex + idx + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+          `=== [ChapterIndex=${Number(ch.index ?? startChapterIndex + idx)}] ${ch.title || `Chapter ${startChapterIndex + idx + 1}`} ===\n${String(ch.content || '').slice(0, 200000)}`
       )
       .join('\n\n')
-      .slice(0, 26000);
+      .slice(0, 400000);
 
     const raw = await callConfiguredProvider({
       provider,
@@ -2215,15 +2345,15 @@ Record every meaningful:
 - CHARACTER: exact name, role, stated/implied age, ALL physical appearance details (hair, eyes, skin, build, height, clothing, footwear/barefoot, distinguishing features), first ChapterIndex seen, relationships with other characters.
 - PLACE: exact name, architecture/layout/furniture/atmosphere/lighting/colors/time-of-day, first ChapterIndex seen.
 - OTHER: iconic objects, outfits, symbols, vehicles, or memorable props worth illustrating, first ChapterIndex seen.
-- KEY SCENES: 3–5 visually striking turning-point moments in this section with ChapterIndex, who is present, exact location, concrete physical pose/action/body placement, facial expression, clothing state, lighting, mood, and one short memorable quote/line.
-Stay concrete, visual, and faithful to the text. Under 600 words total.`,
+- KEY SCENES: 3–8 visually striking turning-point moments in this section with ChapterIndex, who is present, exact location, concrete physical pose/action/body placement, facial expression, clothing state, lighting, mood, and one short memorable quote/line.
+Stay concrete, visual, and faithful to the text.`,
       userPrompt: `Story: ${title}\nSection: ${batchLabel}\n\n${batchText}`,
-      maxTokens: 2000,
-      timeoutMs: 65000,
+      maxTokens: 6000,
+      timeoutMs: 180000,
       externalSignal: ac.signal,
     });
 
-    return res.json({ digest: stripThinkingBlocks(raw).slice(0, 4400), batchLabel });
+    return res.json({ digest: stripThinkingBlocks(raw).slice(0, 16000), batchLabel });
   } catch (err) {
     if (res.headersSent) return;
     return res.status(400).json({
@@ -2359,14 +2489,14 @@ CRITICAL RULES:
     if (hasDigests) {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\nSequential Full-Story Notes:\n${digests
         .map((d: { label?: string; digest?: string }, i: number) => `### ${d.label || `Part ${i + 1}`}\n${String(d.digest || '')}`)
-        .join('\n\n')}`.slice(0, 34000);
+        .join('\n\n')}`.slice(0, 450000);
     } else {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\n${chapters
         .map(
           (ch: { index?: number; title?: string; content?: string }, i: number) =>
-            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 200000)}`
         )
-        .join('\n\n')}`.slice(0, 32000);
+        .join('\n\n')}`.slice(0, 450000);
     }
 
     const rawResult = await callConfiguredProvider({
@@ -2377,8 +2507,8 @@ CRITICAL RULES:
       temperature: 0.3,
       systemPrompt,
       userPrompt: `Build the complete, accurate Story Codex${includeScenes ? ` plus ${clampedSceneCount} comic storyboard scenes` : ''} with EXPERT, vivid ${resolvedProfile.toUpperCase()} prompts for this story:\n\n${sourceMaterial}`,
-      maxTokens: includeScenes ? 7500 : 5200,
-      timeoutMs: 115000,
+      maxTokens: includeScenes ? 16000 : 10000,
+      timeoutMs: 240000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -2510,14 +2640,14 @@ STORYBOARD RULES:
     if (hasDigests) {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\nSequential Full-Story Notes:\n${digests
         .map((d: { label?: string; digest?: string }, i: number) => `### ${d.label || `Part ${i + 1}`}\n${String(d.digest || '')}`)
-        .join('\n\n')}`.slice(0, 36000);
+        .join('\n\n')}`.slice(0, 450000);
     } else {
       sourceMaterial = `Story Title: ${title}\nTotal Chapters: ${chapterCount}\n\n${chapters
         .map(
           (ch: { index?: number; title?: string; content?: string }, i: number) =>
-            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 12000)}`
+            `=== [ChapterIndex=${Number(ch.index ?? i)}] ${ch.title || `Chapter ${i + 1}`} ===\n${String(ch.content || '').slice(0, 200000)}`
         )
-        .join('\n\n')}`.slice(0, 34000);
+        .join('\n\n')}`.slice(0, 450000);
     }
 
     const rawResult = await callConfiguredProvider({
@@ -2528,8 +2658,8 @@ STORYBOARD RULES:
       temperature: 0.25,
       systemPrompt,
       userPrompt: `Adapt this story into ${clampedCount} chronological comic-book storyboard panels. Make EVERY single "imagePrompt" rich, vivid, concrete, and strictly formatted for ${resolvedProfile.toUpperCase()}:\n\n${sourceMaterial}`,
-      maxTokens: 7000,
-      timeoutMs: 115000,
+      maxTokens: 16000,
+      timeoutMs: 240000,
       externalSignal: ac.signal,
       jsonMode: true,
     });
@@ -2578,9 +2708,9 @@ ${charRefBlock}
 ${placeRefBlock}
 For EVERY panel listed, rewrite its "imagePrompt" into a FULL, concrete, vivid ${promptStyle === 'tags' ? '60-90 tag' : '75-120 word'} English prompt based strictly on the scene caption, characters, place, and story context. ZERO short summaries!
 Return ONLY strict JSON: { "repaired": [ { "index": 0, "imagePrompt": "...", "negativePrompt": "..." } ] }`,
-          userPrompt: `Story context:\n${sourceMaterial.slice(0, 14000)}\n\nPanels needing full expert prompts:\n${JSON.stringify(repairPayload)}`,
-          maxTokens: 4200,
-          timeoutMs: 90000,
+          userPrompt: `Story context:\n${sourceMaterial.slice(0, 200000)}\n\nPanels needing full expert prompts:\n${JSON.stringify(repairPayload)}`,
+          maxTokens: 10000,
+          timeoutMs: 180000,
           externalSignal: ac.signal,
           jsonMode: true,
         });
@@ -2682,18 +2812,18 @@ Return ONLY strict valid JSON (no markdown fences):
   "negativePrompt": "Targeted negative prompt in English (${resolvedProfile === 'zimage' ? 'empty string ""' : 'anatomy + user avoid list'}).",
   "whyItWorks": "1 short plain-English sentence (under 20 words) summarizing what you improved."
 }`,
-      userPrompt: `Story: ${String(storyTitle || 'Untitled').slice(0, 120)}
+      userPrompt: `Story: ${String(storyTitle || 'Untitled').slice(0, 240)}
 Target: ${targetType === 'scene' ? 'Comic Scene Panel' : `Codex ${String(category || 'character')}`}
-Title/Name: ${String(name || '').slice(0, 120)}
-Description / Action: ${String(description || '').slice(0, 600)}
-Appearance / Setting: ${String(appearance || '').slice(0, 600)}
-Locked Visual Anchor: ${String(visualAnchor || '').slice(0, 360)}
-Current Weak Prompt: ${String(currentPrompt || '').slice(0, 900)}
-Current Negative: ${String(currentNegative || '').slice(0, 400)}
+Title/Name: ${String(name || '').slice(0, 200)}
+Description / Action: ${String(description || '').slice(0, 4000)}
+Appearance / Setting: ${String(appearance || '').slice(0, 4000)}
+Locked Visual Anchor: ${String(visualAnchor || '').slice(0, 2000)}
+Current Weak Prompt: ${String(currentPrompt || '').slice(0, 4000)}
+Current Negative: ${String(currentNegative || '').slice(0, 2000)}
 
 Upgrade this into an expert ${resolvedProfile.toUpperCase()} prompt right now.`,
-      maxTokens: 1200,
-      timeoutMs: 60000,
+      maxTokens: 4000,
+      timeoutMs: 90000,
       externalSignal: ac.signal,
       jsonMode: true,
     });

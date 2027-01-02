@@ -141,7 +141,7 @@ export default function App() {
   // Favorite Confirmation State
   const [pendingFavoriteStory, setPendingFavoriteStory] = useState<Story | null>(null);
   const [autoTagOpen, setAutoTagOpen] = useState(false);
-  const [autoTagTab, setAutoTagTab] = useState<'scan' | 'rules' | 'unify'>('scan');
+  const [autoTagTab, setAutoTagTab] = useState<'scan' | 'patch' | 'rules' | 'unify'>('scan');
   const [quickTagStory, setQuickTagStory] = useState<Story | null>(null);
   const [seriesOpen, setSeriesOpen] = useState(false);
 

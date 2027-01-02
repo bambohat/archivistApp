@@ -1616,6 +1616,290 @@ ${combinedSample}`;
   }
 });
 
+// Surgical targeted tag/genre/intensity/ending delta scanner (never touches unrelated metadata)
+app.post('/api/ai/targeted-tags', async (req, res) => {
+  const {
+    provider = 'openai-compatible',
+    baseUrl = '',
+    apiKey = '',
+    model = '',
+    title = '',
+    author = '',
+    fullText = '',
+    opening = '',
+    middle = '',
+    later = '',
+    ending = '',
+    addTargets = {},
+    verifyRemoveTargets = {},
+    definitions = {},
+    customInstructions = '',
+    existingTags = [],
+    existingGenres = [],
+    existingIntensity = null,
+    existingEnding = null,
+    temperature = 0,
+  } = req.body || {};
+
+  const cleanTargetList = (arr: unknown, limit = 120): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of arr) {
+      const s = String(raw || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ');
+      if (!s || s.length > 60) continue;
+      const key = s.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  const addObj = addTargets && typeof addTargets === 'object' ? (addTargets as Record<string, unknown>) : {};
+  const remObj =
+    verifyRemoveTargets && typeof verifyRemoveTargets === 'object'
+      ? (verifyRemoveTargets as Record<string, unknown>)
+      : {};
+  const defObj = definitions && typeof definitions === 'object' ? (definitions as Record<string, unknown>) : {};
+
+  const addTagsList = cleanTargetList(addObj.tags, 120);
+  const addGenresList = cleanTargetList(addObj.genres, 60);
+  const addIntensitiesList = cleanTargetList(addObj.intensities, 20);
+  const addEndingsList = cleanTargetList(addObj.endings, 20);
+
+  const remTagsList = cleanTargetList(remObj.tags, 120);
+  const remGenresList = cleanTargetList(remObj.genres, 60);
+  const remIntensitiesList = cleanTargetList(remObj.intensities, 20);
+  const remEndingsList = cleanTargetList(remObj.endings, 20);
+
+  const hasAnyAdd =
+    addTagsList.length > 0 ||
+    addGenresList.length > 0 ||
+    addIntensitiesList.length > 0 ||
+    addEndingsList.length > 0;
+  const hasAnyRem =
+    remTagsList.length > 0 ||
+    remGenresList.length > 0 ||
+    remIntensitiesList.length > 0 ||
+    remEndingsList.length > 0;
+
+  if (!hasAnyAdd && !hasAnyRem) {
+    return res.status(400).json({ error: 'At least one target tag, genre, intensity, or ending is required.' });
+  }
+
+  const sampleParts: string[] = [];
+  if (typeof fullText === 'string' && fullText.trim()) {
+    sampleParts.push(`[FULL STORY]\n${fullText.trim().slice(0, 450000)}`);
+  } else {
+    if (opening) sampleParts.push(`[OPENING]\n${String(opening).slice(0, 150000)}`);
+    if (middle) sampleParts.push(`[MIDDLE]\n${String(middle).slice(0, 120000)}`);
+    if (later) sampleParts.push(`[LATER SCENE]\n${String(later).slice(0, 100000)}`);
+    if (ending) sampleParts.push(`[ENDING]\n${String(ending).slice(0, 120000)}`);
+  }
+  const combinedSample = sampleParts.join('\n\n').trim();
+  if (!combinedSample) {
+    return res.status(400).json({ error: 'Story text is required.' });
+  }
+
+  const readDefs = (raw: unknown): Map<string, string> => {
+    const map = new Map<string, string>();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return map;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const key = String(k || '').trim().toLowerCase();
+      const val = String(v || '').trim().slice(0, 400);
+      if (key && val) map.set(key, val);
+    }
+    return map;
+  };
+
+  const tagDefs = readDefs(defObj.tags);
+  const genreDefs = readDefs(defObj.genres);
+  const intensityDefs = readDefs(defObj.intensities);
+  const endingDefs = readDefs(defObj.endings);
+
+  const formatBulletList = (items: string[], defs: Map<string, string>) =>
+    items
+      .map((item) => {
+        const d = defs.get(item.toLowerCase());
+        return d ? `- "${item}": ${d}` : `- "${item}"`;
+      })
+      .join('\n');
+
+  const safeTemp =
+    typeof temperature === 'number' && Number.isFinite(temperature)
+      ? Math.max(0, Math.min(1, temperature))
+      : 0;
+
+  const extraInstructions = String(customInstructions || '').trim().slice(0, 4000);
+
+  const sections: string[] = [];
+  if (addTagsList.length > 0) {
+    sections.push(
+      `CANDIDATE TAGS TO ADD (include in "addTags" ONLY those that genuinely and clearly appear as a real element/fetish/trope/act/dynamic in the story — copy spelling verbatim):\n${formatBulletList(addTagsList, tagDefs)}`
+    );
+  }
+  if (addGenresList.length > 0) {
+    sections.push(
+      `CANDIDATE GENRES TO ADD (include in "addGenres" ONLY those that truly fit — copy spelling verbatim):\n${formatBulletList(addGenresList, genreDefs)}`
+    );
+  }
+  if (addIntensitiesList.length > 0) {
+    sections.push(
+      `CANDIDATE INTENSITY TO SET (pick AT MOST ONE exact value for "addIntensity" if it clearly fits the story, otherwise null):\n${formatBulletList(addIntensitiesList, intensityDefs)}`
+    );
+  }
+  if (addEndingsList.length > 0) {
+    sections.push(
+      `CANDIDATE ENDING TYPE TO SET (read the ending carefully; pick AT MOST ONE exact value for "addEnding" if it clearly matches the actual ending, otherwise null):\n${formatBulletList(addEndingsList, endingDefs)}`
+    );
+  }
+  if (remTagsList.length > 0) {
+    sections.push(
+      `TAGS TO AUDIT FOR REMOVAL (currently on this story; include in "removeTags" ONLY those that do NOT genuinely belong in this story — keep any that truly apply!):\n${formatBulletList(remTagsList, tagDefs)}`
+    );
+  }
+  if (remGenresList.length > 0) {
+    sections.push(
+      `GENRES TO AUDIT FOR REMOVAL (currently on this story; include in "removeGenres" ONLY those that do NOT truly fit):\n${formatBulletList(remGenresList, genreDefs)}`
+    );
+  }
+  if (remIntensitiesList.length > 0) {
+    sections.push(
+      `CURRENT INTENSITY TO AUDIT (current="${String(existingIntensity || '')}"; set "clearIntensity": true ONLY if it does NOT accurately describe this story's intensity):\n${formatBulletList(remIntensitiesList, intensityDefs)}`
+    );
+  }
+  if (remEndingsList.length > 0) {
+    sections.push(
+      `CURRENT ENDING TYPE TO AUDIT (current="${String(existingEnding || '')}"; set "clearEnding": true ONLY if it does NOT match how this story actually ends):\n${formatBulletList(remEndingsList, endingDefs)}`
+    );
+  }
+
+  const systemPrompt = `You are a surgical, deterministic archivist auditing a private adult fiction library for a SPECIFIC checklist of labels.
+DO NOT invent, rename, re-tag, or modify anything outside the exact lists provided below.
+Be completely accurate and honest — do NOT hallucinate missing tropes, and do NOT skip a trope that genuinely happens in the story (even if spelled differently in prose, e.g. synonyms or explicit descriptions of the act).
+Ignore passing one-word jokes; match when the act, dynamic, fetish, genre, intensity, or ending genuinely occurs in the story.
+
+${sections.join('\n\n')}
+
+${extraInstructions ? `USER EXTRA RULES (HIGH PRIORITY):\n${extraInstructions}\n` : ''}
+Return ONLY strict valid JSON (no markdown fences, no commentary):
+{"addTags":[],"addGenres":[],"addIntensity":null,"addEnding":null,"removeTags":[],"removeGenres":[],"clearIntensity":false,"clearEnding":false}`;
+
+  const userPrompt = `Title: ${String(title || 'Untitled').slice(0, 240)}
+Author: ${String(author || 'Unknown').slice(0, 160)}
+Current tags (for context only — do NOT repeat them in addTags): ${Array.isArray(existingTags) ? existingTags.slice(0, 50).join(', ') : 'None'}
+Current genres: ${Array.isArray(existingGenres) ? existingGenres.slice(0, 20).join(', ') : 'None'}
+Current intensity: ${existingIntensity || 'None'}
+Current ending: ${existingEnding || 'None'}
+
+${combinedSample}`;
+
+  // Strict allowlist resolver so the AI can NEVER add/remove anything outside user's requested list
+  const resolveAllowlistArray = (raw: unknown, allowlist: string[]): string[] => {
+    if (!Array.isArray(raw) || allowlist.length === 0) return [];
+    const lookup = new Map<string, string>();
+    const normLookup = new Map<string, string>();
+    for (const item of allowlist) {
+      const low = item.toLowerCase();
+      lookup.set(low, item);
+      normLookup.set(low.replace(/[-_]/g, ' ').replace(/\s+/g, ' '), item);
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+      const s = String(entry || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ');
+      if (!s) continue;
+      const low = s.toLowerCase();
+      const norm = low.replace(/[-_]/g, ' ').replace(/\s+/g, ' ');
+      const matched =
+        lookup.get(low) ||
+        normLookup.get(norm) ||
+        normLookup.get(norm.replace(/s$/, '')) ||
+        normLookup.get(`${norm}s`);
+      if (matched && !seen.has(matched.toLowerCase())) {
+        seen.add(matched.toLowerCase());
+        out.push(matched);
+      }
+    }
+    return out;
+  };
+
+  const resolveAllowlistSingle = (raw: unknown, allowlist: string[]): string | null => {
+    if (!raw || allowlist.length === 0) return null;
+    const arr = resolveAllowlistArray([raw], allowlist);
+    return arr[0] || null;
+  };
+
+  const ac = attachRequestAbort(req, res);
+  try {
+    let parsed: Record<string, unknown> | null = null;
+    let lastParseErr: Error | null = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const raw = await callConfiguredProvider({
+        provider,
+        baseUrl,
+        apiKey,
+        model,
+        temperature: attempt === 0 ? safeTemp : 0,
+        systemPrompt:
+          attempt === 0
+            ? systemPrompt
+            : `${systemPrompt}\n\nIMPORTANT: Your previous reply was not valid JSON. Output ONLY a single raw JSON object starting with { and ending with }.`,
+        userPrompt,
+        maxTokens: attempt === 0 ? 2048 : 3072,
+        timeoutMs: 180000,
+        externalSignal: ac.signal,
+        jsonMode: true,
+      });
+
+      try {
+        parsed = extractJSON(raw);
+        break;
+      } catch (parseErr) {
+        lastParseErr = parseErr instanceof Error ? parseErr : new Error('Invalid JSON');
+        if (ac.signal.aborted || attempt === 1) throw lastParseErr;
+      }
+    }
+
+    if (!parsed) throw lastParseErr || new Error('AI response did not contain valid JSON.');
+
+    const endingIdByLabel: Record<string, string> = {
+      permanent: 'permanent',
+      free: 'free',
+      hea: 'hea',
+      'bad end': 'bad_end',
+      bad_end: 'bad_end',
+      'bad ending': 'bad_end',
+      death: 'death',
+      open: 'open',
+      'open ending': 'open',
+    };
+
+    const rawAddEnding = resolveAllowlistSingle(parsed.addEnding, addEndingsList);
+    const addEnding = rawAddEnding ? endingIdByLabel[rawAddEnding.toLowerCase()] || rawAddEnding : null;
+
+    return res.json({
+      addTags: resolveAllowlistArray(parsed.addTags, addTagsList),
+      addGenres: resolveAllowlistArray(parsed.addGenres, addGenresList),
+      addIntensity: resolveAllowlistSingle(parsed.addIntensity, addIntensitiesList),
+      addEnding,
+      removeTags: resolveAllowlistArray(parsed.removeTags, remTagsList),
+      removeGenres: resolveAllowlistArray(parsed.removeGenres, remGenresList),
+      clearIntensity: remIntensitiesList.length > 0 ? Boolean(parsed.clearIntensity) : false,
+      clearEnding: remEndingsList.length > 0 ? Boolean(parsed.clearEnding) : false,
+    });
+  } catch (err) {
+    if (res.headersSent) return;
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Targeted scan failed.',
+    });
+  }
+});
+
 // Explicit user-action batch AI Fingerprinter for deep sequel/chapter discovery across huge libraries
 app.post('/api/ai/series-fingerprint', async (req, res) => {
   const {

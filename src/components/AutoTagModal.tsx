@@ -13,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   BookOpen,
+  Target,
 } from 'lucide-react';
 import type { AISettings, Story, TaggingProfile } from '../types/archive';
 import { archivistDB } from '../db/database';
@@ -27,10 +28,11 @@ import {
   resolveCanonicalFromList,
 } from '../utils/tagTaxonomy';
 import { ConfirmDialog } from './ConfirmDialog';
+import { TargetedUpdateTab } from './TargetedUpdateTab';
 
 interface AutoTagModalProps {
   open: boolean;
-  initialTab?: 'scan' | 'rules' | 'unify';
+  initialTab?: 'scan' | 'patch' | 'rules' | 'unify';
   stories: Story[];
   aiSettings: AISettings;
   taggingProfile: TaggingProfile;
@@ -92,7 +94,8 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   onRefreshStories,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<'scan' | 'rules' | 'unify'>(initialTab);
+  const [tab, setTab] = useState<'scan' | 'patch' | 'rules' | 'unify'>(initialTab);
+  const [patchRunning, setPatchRunning] = useState(false);
   const [scope, setScope] = useState<ScopeMode>('missing_any');
   const [batchLimit, setBatchLimit] = useState<number>(50); // 0 = all
   const [concurrency, setConcurrency] = useState<number>(2);
@@ -518,11 +521,13 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     updateProfile({ [listField]: nextList, [defField]: nextDefs } as Partial<TaggingProfile>);
   };
 
+  const anyRunning = running || patchRunning;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-[2px] p-0 sm:p-4 animate-fade-in"
       onClick={() => {
-        if (!running) onClose();
+        if (!anyRunning) onClose();
       }}
     >
       <div
@@ -543,7 +548,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           </div>
           <button
             type="button"
-            disabled={running}
+            disabled={anyRunning}
             onClick={onClose}
             className="p-2 text-zinc-400 hover:text-white disabled:opacity-30"
           >
@@ -551,49 +556,78 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           </button>
         </div>
 
-        {/* 3-tab bar */}
-        <div className="grid grid-cols-3 border-b border-[#222226]">
+        {/* 4-tab bar */}
+        <div className="grid grid-cols-4 border-b border-[#222226]">
           <button
             type="button"
-            disabled={running}
+            disabled={anyRunning}
             onClick={() => setTab('scan')}
-            className={`py-3 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+            className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'scan'
                 ? 'border-[#f5b800] text-[#f5b800]'
                 : 'border-transparent text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Bulk Scan
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>Bulk</span>
           </button>
           <button
             type="button"
-            disabled={running}
+            disabled={anyRunning}
+            onClick={() => setTab('patch')}
+            className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
+              tab === 'patch'
+                ? 'border-[#f5b800] text-[#f5b800]'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Target className="w-3.5 h-3.5 shrink-0" />
+            <span>Add/Rem</span>
+          </button>
+          <button
+            type="button"
+            disabled={anyRunning}
             onClick={() => setTab('rules')}
-            className={`py-3 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+            className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'rules'
                 ? 'border-[#f5b800] text-[#f5b800]'
                 : 'border-transparent text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Approved Lists
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span>Lists</span>
           </button>
           <button
             type="button"
-            disabled={running}
+            disabled={anyRunning}
             onClick={() => setTab('unify')}
-            className={`py-3 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+            className={`py-3 text-[11px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1 ${
               tab === 'unify'
                 ? 'border-[#f5b800] text-[#f5b800]'
                 : 'border-transparent text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <Wand2 className="w-3.5 h-3.5" />
-            Unify ({unifyChanges.length})
+            <Wand2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Unify ({unifyChanges.length})</span>
           </button>
         </div>
 
+        {tab === 'patch' ? (
+          <TargetedUpdateTab
+            stories={stories}
+            aiSettings={aiSettings}
+            taggingProfile={taggingProfile}
+            onChangeTaggingProfile={onChangeTaggingProfile}
+            onRefreshStories={onRefreshStories}
+            onOpenSettings={onOpenSettings}
+            onCloseModal={onClose}
+            onNotify={onNotify}
+            running={patchRunning}
+            onRunningChange={setPatchRunning}
+            onRequestConfirm={(opts) => setPendingConfirm(opts)}
+          />
+        ) : (
+        <>
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'scan' && (
             <>
@@ -1829,6 +1863,8 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             </button>
           )}
         </div>
+        </>
+        )}
       </div>
 
       <ConfirmDialog
